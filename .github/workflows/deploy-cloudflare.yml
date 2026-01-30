@@ -115,16 +115,11 @@ jobs:
           WASM_FILE=$(ls crates/game/dist/*_bg.wasm)
           npx wrangler r2 object put bevy-pixel-world-assets/game.wasm --file "$WASM_FILE" --remote
 
-      # Patch HTML to fetch WASM from R2 public URL
-      - name: Patch WASM URL to R2
+      # Patch HTML: R2 URL + progress tracking
+      - name: Patch WASM loading with progress
         run: |
-          WASM_FILE=$(basename crates/game/dist/*_bg.wasm)
-          # Replace WASM path in HTML (trunk injects it there)
-          sed -i "s|/${WASM_FILE}|${{ secrets.R2_PUBLIC_URL }}/game.wasm|g" crates/game/dist/index.html
-          # Also update the preload link
-          sed -i "s|href=\"/${WASM_FILE}\"|href=\"${{ secrets.R2_PUBLIC_URL }}/game.wasm\"|g" crates/game/dist/index.html
-          # Remove the local WASM file (served from R2)
-          rm crates/game/dist/*_bg.wasm
+          chmod +x scripts/patch-wasm-loading.sh
+          ./scripts/patch-wasm-loading.sh crates/game/dist
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3

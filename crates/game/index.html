@@ -10,11 +10,43 @@
             margin: 0;
             padding: 0;
             overflow: hidden;
+            background: #0a0a0f;
         }
         #bevy {
             display: block;
             width: 100%;
             height: 100%;
+        }
+        #loading {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: #0a0a0f;
+            z-index: 1000;
+        }
+        #loading.hidden { display: none; }
+        #progress-bar {
+            width: min(300px, 80vw);
+            height: 4px;
+            background: #1a1a2e;
+            border-radius: 2px;
+            overflow: hidden;
+        }
+        #progress-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, #4ade80, #22d3ee);
+            border-radius: 2px;
+            transition: width 0.15s ease-out;
+        }
+        #progress-text {
+            color: #666;
+            margin-top: 12px;
+            font-family: ui-monospace, monospace;
+            font-size: 14px;
         }
     </style>
     <link data-trunk data-wasm-opt="0" rel="rust"/>
@@ -25,10 +57,24 @@
     <link data-trunk href="_headers" rel="copy-file"/>
 </head>
 <body>
+<div id="loading">
+    <div id="progress-bar"><div id="progress-fill"></div></div>
+    <div id="progress-text">Loading...</div>
+</div>
 <canvas id="bevy" oncontextmenu="return false"></canvas>
 <script>
     // Prevent default browser behaviors that interfere with game input
     document.addEventListener('contextmenu', e => e.preventDefault());
+
+    // Progress bar update function (called from init script)
+    window.updateLoadingProgress = (loaded, total) => {
+        const pct = Math.round((loaded / total) * 100);
+        document.getElementById('progress-fill').style.width = pct + '%';
+        document.getElementById('progress-text').textContent = pct + '%';
+    };
+    window.hideLoading = () => {
+        document.getElementById('loading').classList.add('hidden');
+    };
 </script>
 </body>
 </html>
