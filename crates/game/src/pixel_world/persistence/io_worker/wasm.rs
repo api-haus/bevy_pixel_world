@@ -214,110 +214,137 @@ fn command_to_js(cmd: &IoCommand) -> JsValue {
   obj.into()
 }
 
+// ============================================================================
+// JS Interop Helpers
+// ============================================================================
+
+/// Gets a numeric field from a JS object as f64.
+#[inline]
+fn get_f64(obj: &js_sys::Object, key: &str) -> Option<f64> {
+  js_sys::Reflect::get(obj, &key.into()).ok()?.as_f64()
+}
+
+/// Gets a string field from a JS object.
+#[inline]
+fn get_string(obj: &js_sys::Object, key: &str) -> Option<String> {
+  js_sys::Reflect::get(obj, &key.into()).ok()?.as_string()
+}
+
+/// Gets a boolean field from a JS object.
+#[inline]
+fn get_bool(obj: &js_sys::Object, key: &str) -> Option<bool> {
+  js_sys::Reflect::get(obj, &key.into()).ok()?.as_bool()
+}
+
+/// Gets a chunk position (chunkX, chunkY) from a JS object.
+#[inline]
+fn get_chunk_pos(obj: &js_sys::Object) -> Option<IVec2> {
+  let x = get_f64(obj, "chunkX")? as i32;
+  let y = get_f64(obj, "chunkY")? as i32;
+  Some(IVec2::new(x, y))
+}
+
+// ============================================================================
+// Per-Message-Type Parsers
+// ============================================================================
+
+fn parse_initialized(obj: &js_sys::Object) -> Option<IoResult> {
+  Some(IoResult::Initialized {
+    chunk_count: get_f64(obj, "chunkCount")? as usize,
+    body_count: get_f64(obj, "bodyCount")? as usize,
+    world_seed: get_f64(obj, "worldSeed")? as u64,
+  })
+}
+
+fn parse_chunk_loaded(obj: &js_sys::Object) -> Option<IoResult> {
+  let chunk_pos = get_chunk_pos(obj)?;
+
+  // Parse chunk data (may be null if chunk doesn't exist)
+  let data_val = js_sys::Reflect::get(obj, &"data".into()).ok()?;
+  let data = if data_val.is_null() || data_val.is_undefined() {
+    None
+  } else {
+    Some(ChunkLoadData {
+      storage_type: get_f64(obj, "storageType")? as u8,
+      seeder_needed: get_bool(obj, "seederNeeded")?,
+      data: data_val.dyn_ref::<js_sys::Uint8Array>()?.to_vec(),
+    })
+  };
+
+  // Parse bodies array
+  let bodies = parse_bodies_array(obj);
+
+  Some(IoResult::ChunkLoaded {
+    chunk_pos,
+    data,
+    bodies,
+  })
+}
+
+fn parse_bodies_array(obj: &js_sys::Object) -> Vec<super::BodyLoadData> {
+  let Ok(val) = js_sys::Reflect::get(obj, &"bodies".into()) else {
+    return Vec::new();
+  };
+
+  if val.is_null() || val.is_undefined() {
+    return Vec::new();
+  }
+
+  let Some(arr) = val.dyn_ref::<js_sys::Array>() else {
+    return Vec::new();
+  };
+
+  arr
+    .iter()
+    .filter_map(|item| {
+      let data_arr = item.dyn_ref::<js_sys::Uint8Array>()?;
+      Some(super::BodyLoadData {
+        record_data: data_arr.to_vec(),
+      })
+    })
+    .collect()
+}
+
+fn parse_write_complete(obj: &js_sys::Object) -> Option<IoResult> {
+  Some(IoResult::WriteComplete {
+    chunk_pos: get_chunk_pos(obj)?,
+  })
+}
+
+fn parse_body_complete(obj: &js_sys::Object, is_save: bool) -> Option<IoResult> {
+  let stable_id = get_f64(obj, "stableId")? as u64;
+  Some(if is_save {
+    IoResult::BodySaveComplete { stable_id }
+  } else {
+    IoResult::BodyRemoveComplete { stable_id }
+  })
+}
+
+fn parse_error(obj: &js_sys::Object) -> Option<IoResult> {
+  Some(IoResult::Error {
+    message: get_string(obj, "message")?,
+  })
+}
+
+// ============================================================================
+// Main Parser
+// ============================================================================
+
 /// Parses a worker message into an IoResult.
 fn parse_worker_message(event: &MessageEvent) -> Option<IoResult> {
   let data = event.data();
   let obj = data.dyn_ref::<js_sys::Object>()?;
-
-  let type_val = js_sys::Reflect::get(obj, &"type".into()).ok()?;
-  let type_str = type_val.as_string()?;
+  let type_str = get_string(obj, "type")?;
 
   match type_str.as_str() {
-    "Initialized" => {
-      let chunk_count = js_sys::Reflect::get(obj, &"chunkCount".into())
-        .ok()?
-        .as_f64()? as usize;
-      let body_count = js_sys::Reflect::get(obj, &"bodyCount".into())
-        .ok()?
-        .as_f64()? as usize;
-      let world_seed = js_sys::Reflect::get(obj, &"worldSeed".into())
-        .ok()?
-        .as_f64()? as u64;
-      Some(IoResult::Initialized {
-        chunk_count,
-        body_count,
-        world_seed,
-      })
-    }
-    "ChunkLoaded" => {
-      let chunk_x = js_sys::Reflect::get(obj, &"chunkX".into()).ok()?.as_f64()? as i32;
-      let chunk_y = js_sys::Reflect::get(obj, &"chunkY".into()).ok()?.as_f64()? as i32;
-      let chunk_pos = IVec2::new(chunk_x, chunk_y);
-
-      let data_val = js_sys::Reflect::get(obj, &"data".into()).ok()?;
-      let data = if data_val.is_null() || data_val.is_undefined() {
-        None
-      } else {
-        let storage_type = js_sys::Reflect::get(obj, &"storageType".into())
-          .ok()?
-          .as_f64()? as u8;
-        let seeder_needed = js_sys::Reflect::get(obj, &"seederNeeded".into())
-          .ok()?
-          .as_bool()?;
-        let arr = data_val.dyn_ref::<js_sys::Uint8Array>()?;
-        Some(ChunkLoadData {
-          storage_type,
-          data: arr.to_vec(),
-          seeder_needed,
-        })
-      };
-
-      // Parse bodies array if present
-      let bodies_val = js_sys::Reflect::get(obj, &"bodies".into()).ok();
-      let bodies = if let Some(ref val) = bodies_val
-        && !val.is_null()
-        && !val.is_undefined()
-      {
-        if let Some(arr) = val.dyn_ref::<js_sys::Array>() {
-          arr
-            .iter()
-            .filter_map(|item| {
-              let data_arr = item.dyn_ref::<js_sys::Uint8Array>()?;
-              Some(super::BodyLoadData {
-                record_data: data_arr.to_vec(),
-              })
-            })
-            .collect()
-        } else {
-          Vec::new()
-        }
-      } else {
-        Vec::new()
-      };
-
-      Some(IoResult::ChunkLoaded {
-        chunk_pos,
-        data,
-        bodies,
-      })
-    }
-    "WriteComplete" => {
-      let chunk_x = js_sys::Reflect::get(obj, &"chunkX".into()).ok()?.as_f64()? as i32;
-      let chunk_y = js_sys::Reflect::get(obj, &"chunkY".into()).ok()?.as_f64()? as i32;
-      Some(IoResult::WriteComplete {
-        chunk_pos: IVec2::new(chunk_x, chunk_y),
-      })
-    }
-    "BodySaveComplete" => {
-      let stable_id = js_sys::Reflect::get(obj, &"stableId".into())
-        .ok()?
-        .as_f64()? as u64;
-      Some(IoResult::BodySaveComplete { stable_id })
-    }
-    "BodyRemoveComplete" => {
-      let stable_id = js_sys::Reflect::get(obj, &"stableId".into())
-        .ok()?
-        .as_f64()? as u64;
-      Some(IoResult::BodyRemoveComplete { stable_id })
-    }
+    "Initialized" => parse_initialized(obj),
+    "ChunkLoaded" => parse_chunk_loaded(obj),
+    "WriteComplete" => parse_write_complete(obj),
+    "BodySaveComplete" => parse_body_complete(obj, true),
+    "BodyRemoveComplete" => parse_body_complete(obj, false),
     "FlushComplete" => Some(IoResult::FlushComplete),
     "DeleteComplete" => Some(IoResult::DeleteComplete),
-    "Error" => {
-      let message = js_sys::Reflect::get(obj, &"message".into())
-        .ok()?
-        .as_string()?;
-      Some(IoResult::Error { message })
-    }
+    "Error" => parse_error(obj),
     _ => None,
   }
 }
