@@ -1,6 +1,6 @@
 //! Collision mesh caching and async task management.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy::tasks::Task;
@@ -13,8 +13,13 @@ use crate::pixel_world::coords::TilePos;
 pub struct CollisionCache {
   /// Tile position -> cached mesh.
   meshes: HashMap<TilePos, TileCollisionMesh>,
-  /// Tiles currently being generated (avoid duplicate tasks).
-  in_flight: HashSet<TilePos>,
+  /// Tiles currently being generated, mapped to their dispatch ID.
+  ///
+  /// Each dispatch gets a unique ID so that stale task completions
+  /// (from before an invalidation) are correctly rejected.
+  in_flight: HashMap<TilePos, u64>,
+  /// Counter for assigning unique dispatch IDs.
+  next_dispatch_id: u64,
   /// Global generation counter, incremented on each mesh insert.
   generation: u64,
 }
@@ -32,28 +37,38 @@ impl CollisionCache {
 
   /// Returns true if this tile has an in-flight generation task.
   pub fn is_in_flight(&self, tile: TilePos) -> bool {
-    self.in_flight.contains(&tile)
+    self.in_flight.contains_key(&tile)
   }
 
   /// Marks a tile as having an in-flight generation task.
-  pub fn mark_in_flight(&mut self, tile: TilePos) {
-    self.in_flight.insert(tile);
+  ///
+  /// Returns a dispatch ID that must be passed back to [`insert`] to
+  /// prove the result belongs to this specific dispatch (not a stale one).
+  pub fn mark_in_flight(&mut self, tile: TilePos) -> u64 {
+    let id = self.next_dispatch_id;
+    self.next_dispatch_id += 1;
+    self.in_flight.insert(tile, id);
+    id
   }
 
   /// Inserts a completed async task result into the cache.
   ///
-  /// Returns true if the mesh was inserted, false if the tile was
-  /// invalidated while in-flight (and thus the result should be discarded).
-  pub fn insert(&mut self, tile: TilePos, mut mesh: TileCollisionMesh) -> bool {
-    // Only insert if tile is still in-flight (wasn't invalidated)
-    if self.in_flight.remove(&tile) {
-      self.generation += 1;
-      mesh.generation = self.generation;
-      self.meshes.insert(tile, mesh);
-      true
-    } else {
-      // Tile was invalidated while in-flight; discard stale result
-      false
+  /// Only accepts the result if the tile is still in-flight **and** the
+  /// dispatch ID matches. This prevents a stale task (spawned before an
+  /// invalidation) from overwriting a newer dispatch's in-flight entry.
+  pub fn insert(&mut self, tile: TilePos, dispatch_id: u64, mut mesh: TileCollisionMesh) -> bool {
+    match self.in_flight.get(&tile) {
+      Some(&id) if id == dispatch_id => {
+        self.in_flight.remove(&tile);
+        self.generation += 1;
+        mesh.generation = self.generation;
+        self.meshes.insert(tile, mesh);
+        true
+      }
+      _ => {
+        // Tile was invalidated, or a newer dispatch replaced ours; discard
+        false
+      }
     }
   }
 
@@ -110,6 +125,8 @@ impl CollisionCache {
 pub struct CollisionTask {
   /// The tile being generated.
   pub tile: TilePos,
+  /// Dispatch ID from [`CollisionCache::mark_in_flight`].
+  pub dispatch_id: u64,
   /// The async task computing the mesh.
   pub task: Task<TileCollisionMesh>,
 }
@@ -123,8 +140,12 @@ pub struct CollisionTasks {
 
 impl CollisionTasks {
   /// Spawns a new collision generation task.
-  pub fn spawn(&mut self, tile: TilePos, task: Task<TileCollisionMesh>) {
-    self.tasks.push(CollisionTask { tile, task });
+  pub fn spawn(&mut self, tile: TilePos, dispatch_id: u64, task: Task<TileCollisionMesh>) {
+    self.tasks.push(CollisionTask {
+      tile,
+      dispatch_id,
+      task,
+    });
   }
 
   /// Returns the number of active tasks.

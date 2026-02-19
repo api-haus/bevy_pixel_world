@@ -43,7 +43,10 @@ pub use basic_persistence::BasicPersistencePlugin;
 pub use bodies_plugin::PixelBodiesPlugin;
 pub use buoyancy::BuoyancyConfig;
 pub use buoyancy::SubmersionConfig;
-pub use collision::{CollisionCache, CollisionConfig, CollisionQueryPoint, CollisionTasks};
+pub use collision::{
+  CollisionCache, CollisionConfig, CollisionQueryPoint, CollisionTasks, extract_tile_grid,
+  grid_has_collision,
+};
 pub use coords::{
   CHUNK_SIZE, ChunkPos, ColorIndex, LocalPos, MaterialId, TILE_SIZE, TilePos, WorldFragment,
   WorldPos, WorldRect,

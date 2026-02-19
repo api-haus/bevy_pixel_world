@@ -49,7 +49,8 @@ pub use mesh::{PolygonMesh, TileCollisionMesh};
 pub use simplify::{douglas_peucker, simplify_polylines};
 pub use systems::draw_collision_gizmos;
 pub use systems::{
-  CollisionQueryPoint, dispatch_collision_tasks, invalidate_dirty_tiles, poll_collision_tasks,
+  CollisionQueryPoint, dispatch_collision_tasks, extract_tile_grid, grid_has_collision,
+  invalidate_dirty_tiles, poll_collision_tasks,
 };
 pub use triangulate::{Triangle, point_in_polygon, triangulate_polygon, triangulate_polygons};
 

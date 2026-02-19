@@ -10,6 +10,7 @@ mod pixel_world {
   mod persistence_bevy_e2e;
   mod persistence_e2e;
   mod spawn_pixel_body_e2e;
+  mod stale_tile_collision_stress;
   mod submergence_e2e;
   mod triangulate;
 }

@@ -121,6 +121,10 @@ name = "triangulate"
 path = "tests/pixel_world/triangulate.rs"
 
 [[test]]
+name = "stale_tile_collision_stress"
+path = "tests/pixel_world/stale_tile_collision_stress.rs"
+
+[[test]]
 name = "editor_mode_persistence_e2e"
 path = "tests/pixel_world/editor_mode_persistence_e2e.rs"
 required-features = ["editor"]
