@@ -47,7 +47,7 @@ fn world_to_tile(world_pos: Vec2) -> TilePos {
 /// A pixel is considered collision if:
 /// - It's not air
 /// - Its material is Solid or Powder (settled powders form collision surfaces)
-fn extract_tile_grid(
+pub fn extract_tile_grid(
   world: &PixelWorld,
   tile: TilePos,
   materials: &Materials,
@@ -141,13 +141,13 @@ fn spawn_collision_mesh_task(
     }
   });
 
-  cache.mark_in_flight(tile);
-  tasks.spawn(tile, task);
+  let dispatch_id = cache.mark_in_flight(tile);
+  tasks.spawn(tile, dispatch_id, task);
   clear_tile_dirty(world, tile, tiles_per_chunk);
 }
 
 /// Returns true if the grid contains any collision pixels.
-fn grid_has_collision(grid: &[[bool; GRID_SIZE]; GRID_SIZE]) -> bool {
+pub fn grid_has_collision(grid: &[[bool; GRID_SIZE]; GRID_SIZE]) -> bool {
   grid.iter().any(|row| row.iter().any(|&v| v))
 }
 
@@ -230,7 +230,7 @@ pub fn poll_collision_tasks(
     let mesh = bevy::tasks::block_on(&mut task.task);
     total_generation_time_ms += mesh.generation_time_ms;
     completed += 1;
-    cache.insert(task.tile, mesh);
+    cache.insert(task.tile, task.dispatch_id, mesh);
 
     false // Remove completed task
   });
@@ -279,26 +279,45 @@ pub fn draw_collision_gizmos(
 /// System: Invalidates collision cache for tiles that have been modified.
 ///
 /// Uses per-tile collision dirty flags from chunks for efficient invalidation.
-/// Note: Does not clear the dirty flags - that happens when tasks are spawned.
-pub fn invalidate_dirty_tiles(mut cache: ResMut<CollisionCache>, worlds: Query<&PixelWorld>) {
+/// Clears the dirty flags after invalidation so tiles aren't repeatedly
+/// invalidated when outside the proximity radius.
+pub fn invalidate_dirty_tiles(
+  mut cache: ResMut<CollisionCache>,
+  mut worlds: Query<&mut PixelWorld>,
+) {
   let tiles_per_chunk = TILES_PER_CHUNK as i64;
 
-  for world in worlds.iter() {
-    for (chunk_pos, slot_idx) in world.active_chunks() {
-      let slot = world.slot(slot_idx);
-      if !slot.is_seeded() {
-        continue;
-      }
+  for mut world in worlds.iter_mut() {
+    // Collect dirty tiles first (can't mutably borrow chunk while iterating)
+    let dirty: Vec<(crate::pixel_world::coords::ChunkPos, u32, u32)> = world
+      .active_chunks()
+      .filter_map(|(chunk_pos, slot_idx)| {
+        let slot = world.slot(slot_idx);
+        if !slot.is_seeded() {
+          return None;
+        }
+        let tiles: Vec<_> = slot
+          .chunk
+          .collision_dirty_tiles()
+          .map(|(tx, ty)| (chunk_pos, tx, ty))
+          .collect();
+        if tiles.is_empty() { None } else { Some(tiles) }
+      })
+      .flatten()
+      .collect();
 
-      // Check for dirty tiles in this chunk
-      for (tx, ty) in slot.chunk.collision_dirty_tiles() {
-        // Convert chunk-local tile to world tile position
-        let world_tx = chunk_pos.x as i64 * tiles_per_chunk + tx as i64;
-        let world_ty = chunk_pos.y as i64 * tiles_per_chunk + ty as i64;
-        let tile_pos = TilePos::new(world_tx, world_ty);
+    for &(chunk_pos, tx, ty) in &dirty {
+      let world_tx = chunk_pos.x as i64 * tiles_per_chunk + tx as i64;
+      let world_ty = chunk_pos.y as i64 * tiles_per_chunk + ty as i64;
+      let tile_pos = TilePos::new(world_tx, world_ty);
 
-        // Invalidate cache entry
-        cache.invalidate(tile_pos);
+      cache.invalidate(tile_pos);
+    }
+
+    // Clear dirty flags
+    for &(chunk_pos, tx, ty) in &dirty {
+      if let Some(chunk) = world.get_chunk_mut(chunk_pos) {
+        chunk.clear_tile_collision_dirty(tx, ty);
       }
     }
   }
