@@ -32,7 +32,6 @@ ab_glyph = "0.2"
 spade = "2"
 lz4_flex = "0.11"
 web-time = "1.1"
-palette = { version = "0.7", default-features = false, features = ["std"] }
 paste = "1.0"
 bitflags = "2"
 tracing = { version = "0.1", optional = true }

@@ -4,10 +4,10 @@ use bevy::prelude::*;
 use bevy_console::{ConsoleCommand, reply};
 use clap::Parser;
 
-use crate::core::camera::GameCamera;
+use crate::characters::player::components::Player;
+use crate::gameplay::core::camera::GameCamera;
 #[cfg(feature = "editor")]
-use crate::editor::GameMode;
-use crate::player::components::Player;
+use crate::gameplay::editor::GameMode;
 
 #[derive(Parser, ConsoleCommand)]
 #[command(name = "tp")]

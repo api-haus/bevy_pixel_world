@@ -4,9 +4,9 @@ use bevy::prelude::*;
 use bevy_console::{ConsoleCommand, reply};
 use clap::Parser;
 
+use crate::characters::player::components::Player;
 use crate::console::{CreativeModePosition, GameMode};
 use crate::pixel_world::BrushUiVisible;
-use crate::player::components::Player;
 
 #[derive(Parser, ConsoleCommand)]
 #[command(name = "creative")]

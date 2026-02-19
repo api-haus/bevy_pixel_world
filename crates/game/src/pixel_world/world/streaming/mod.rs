@@ -25,7 +25,7 @@ pub(crate) use seeding::{
 };
 pub use window::StreamingCamera;
 pub(crate) use window::{
-  SharedChunkMesh, SharedPaletteTexture, update_simulation_bounds, update_streaming_windows,
+  SharedChunkMesh, SharedColorTableTexture, update_simulation_bounds, update_streaming_windows,
 };
 
 use super::slot::SlotIndex;

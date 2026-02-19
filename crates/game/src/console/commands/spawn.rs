@@ -4,9 +4,9 @@ use bevy::prelude::*;
 use bevy_console::{ConsoleCommand, reply};
 use clap::Parser;
 
+use crate::characters::player::components::Player;
 use crate::pixel_world::pixel_body::SpawnPixelBody;
 use crate::pixel_world::{Bomb, material_ids};
-use crate::player::components::Player;
 
 #[derive(Parser, ConsoleCommand)]
 #[command(name = "spawn")]

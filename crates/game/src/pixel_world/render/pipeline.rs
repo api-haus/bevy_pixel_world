@@ -10,8 +10,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite_render::MeshMaterial2d;
 
+use super::MaterialColorTable;
 use super::material::ChunkMaterial;
-use crate::pixel_world::palette::GlobalPalette;
 use crate::pixel_world::pixel::PixelSurface;
 use crate::pixel_world::primitives::RgbaSurface;
 
@@ -49,16 +49,44 @@ pub fn upload_surface(surface: &RgbaSurface, image: &mut Image) {
   }
 }
 
-/// Creates a 256x1 palette texture for GPU-side color lookup.
+/// Creates a 256x1 color table texture for GPU-side color lookup.
 ///
-/// Each index (0-255) maps directly to a palette color.
-pub fn create_palette_texture(images: &mut Assets<Image>) -> Handle<Image> {
-  crate::pixel_world::palette::create_palette_texture(images)
+/// Each index (0-255) maps directly to a material color.
+pub fn create_color_table_texture(images: &mut Assets<Image>) -> Handle<Image> {
+  let size = Extent3d {
+    width: 256,
+    height: 1,
+    depth_or_array_layers: 1,
+  };
+
+  let mut image = Image::new_fill(
+    size,
+    TextureDimension::D2,
+    &[0, 0, 0, 255],
+    TextureFormat::Rgba8UnormSrgb,
+    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+  );
+
+  image.sampler = ImageSampler::nearest();
+  images.add(image)
 }
 
-/// Uploads palette data from GlobalPalette to a palette texture.
-pub fn upload_palette(palette: &GlobalPalette, image: &mut Image) {
-  crate::pixel_world::palette::upload_palette(palette, image);
+/// Uploads MaterialColorTable colors to a GPU texture.
+pub fn upload_color_table(color_table: &MaterialColorTable, image: &mut Image) {
+  let Some(ref mut data) = image.data else {
+    return;
+  };
+
+  // Copy all 256 colors (256 * 4 = 1024 bytes)
+  for (i, color) in color_table.colors.iter().enumerate() {
+    let offset = i * 4;
+    if offset + 4 <= data.len() {
+      data[offset] = color.red;
+      data[offset + 1] = color.green;
+      data[offset + 2] = color.blue;
+      data[offset + 3] = color.alpha;
+    }
+  }
 }
 
 /// Creates a texture for raw pixel data (Rgba8Uint format).
@@ -134,13 +162,13 @@ pub fn create_chunk_quad(width: f32, height: f32) -> Mesh {
 /// Spawns a chunk for static (non-updating) display.
 ///
 /// Creates a textured quad using the custom ChunkMaterial shader with
-/// GPU-side palette lookup.
+/// GPU-side color table lookup.
 pub fn spawn_static_chunk(
   commands: &mut Commands,
   images: &mut Assets<Image>,
   meshes: &mut Assets<Mesh>,
   materials: &mut Assets<ChunkMaterial>,
-  palette: &GlobalPalette,
+  color_table: &MaterialColorTable,
   pixels: &PixelSurface,
   display_size: Vec2,
 ) -> Entity {
@@ -150,17 +178,17 @@ pub fn spawn_static_chunk(
     upload_pixels(pixels, image);
   }
 
-  // Create and upload palette texture
-  let palette_texture = create_palette_texture(images);
-  if let Some(image) = images.get_mut(&palette_texture) {
-    upload_palette(palette, image);
+  // Create and upload color table texture
+  let color_table_texture = create_color_table_texture(images);
+  if let Some(image) = images.get_mut(&color_table_texture) {
+    upload_color_table(color_table, image);
   }
 
   // Create mesh with Y+ up UVs
   let mesh_handle = meshes.add(create_chunk_quad(display_size.x, display_size.y));
   let material_handle = materials.add(ChunkMaterial {
     pixel_texture: Some(pixel_texture),
-    palette_texture: Some(palette_texture),
+    color_table_texture: Some(color_table_texture),
   });
 
   // Spawn entity
@@ -170,11 +198,15 @@ pub fn spawn_static_chunk(
 }
 
 /// Convert simulation pixels to renderable RGBA.
-pub fn materialize(pixels: &PixelSurface, palette: &GlobalPalette, output: &mut RgbaSurface) {
+pub fn materialize(
+  pixels: &PixelSurface,
+  color_table: &MaterialColorTable,
+  output: &mut RgbaSurface,
+) {
   for y in 0..pixels.height() {
     for x in 0..pixels.width() {
       let pixel = pixels[(x, y)];
-      let rgba = palette.color(pixel.color.0);
+      let rgba = color_table.color(pixel.color.0);
       output.set(x, y, rgba);
     }
   }

@@ -10,7 +10,7 @@ use super::{DisplacementState, LastBlitTransform, Persistable, PixelBodyId, Pixe
 #[cfg(physics)]
 use crate::pixel_world::collision::CollisionQueryPoint;
 use crate::pixel_world::coords::MaterialId;
-use crate::pixel_world::palette::GlobalPalette;
+use crate::pixel_world::material::Materials;
 #[cfg(physics)]
 use crate::pixel_world::world::streaming::culling::StreamCulled;
 
@@ -96,7 +96,7 @@ impl PixelBodyIdGenerator {
 /// fn spawn_crate(mut commands: Commands) {
 ///     commands.queue(SpawnPixelBody::new(
 ///         "sprites/crate.png",
-///         material_ids::WOOD,
+///         material_ids::STONE,
 ///         Vec2::new(100.0, 200.0),
 ///     ));
 /// }
@@ -233,20 +233,20 @@ pub fn finalize_pending_pixel_bodies(
   mut commands: Commands,
   pending: Query<(Entity, &PendingPixelBody)>,
   images: Option<Res<Assets<Image>>>,
-  palette: Option<Res<GlobalPalette>>,
+  materials: Option<Res<Materials>>,
   mut id_generator: ResMut<PixelBodyIdGenerator>,
 ) {
   let Some(images) = images else { return };
-  let Some(palette) = palette else { return };
+  let Some(materials) = materials else { return };
   for (entity, pending_body) in pending.iter() {
     let Some(image) = images.get(&pending_body.image) else {
       // Image not loaded yet, skip
       continue;
     };
 
-    // Create pixel body from image using global palette for color mapping
+    // Create pixel body from image using materials for color mapping
     let Some(body) =
-      PixelBodyLoader::from_image_with_material(image, pending_body.material, &palette)
+      PixelBodyLoader::from_image_with_material(image, pending_body.material, &materials)
     else {
       commands.entity(entity).despawn();
       continue;

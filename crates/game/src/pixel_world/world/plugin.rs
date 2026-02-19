@@ -22,7 +22,7 @@ use super::streaming::{
   update_simulation_bounds, update_streaming_windows,
 };
 pub use super::streaming::{SeededChunks, StreamingCamera, UnloadingChunks};
-pub(crate) use super::streaming::{SharedChunkMesh, SharedPaletteTexture};
+pub(crate) use super::streaming::{SharedChunkMesh, SharedColorTableTexture};
 use super::systems::upload_dirty_chunks;
 use super::{
   PersistenceInitialized, PixelWorld, WorldInitState, WorldLoadingProgress, WorldReady,
@@ -31,16 +31,10 @@ use super::{
 use crate::pixel_world::coords::CHUNK_SIZE;
 use crate::pixel_world::debug_shim;
 use crate::pixel_world::material::Materials;
-#[cfg(not(target_family = "wasm"))]
-use crate::pixel_world::palette::save_lut_to_bytes;
-use crate::pixel_world::palette::{
-  GlobalPalette, LUT_CACHE_PATH, LutCacheAsset, PaletteConfig, PaletteSource, colors_from_hex,
-  colors_from_image, load_lut_from_bytes,
-};
 use crate::pixel_world::persistence::PersistenceTasks;
 use crate::pixel_world::persistence::io_worker::IoDispatcher;
 use crate::pixel_world::persistence::tasks::{LoadingChunks, SavingChunks};
-use crate::pixel_world::render::create_chunk_quad;
+use crate::pixel_world::render::{MaterialColorTable, create_chunk_quad, upload_color_table};
 use crate::pixel_world::schedule::{PixelWorldSet, SimulationPhase};
 use crate::pixel_world::simulation;
 use crate::pixel_world::simulation::{HeatConfig, SimulationConfig};
@@ -198,30 +192,11 @@ impl Plugin for PixelWorldStreamingPlugin {
         .in_set(PixelWorldSet::PostSimulation),
     );
 
-    // Palette hot-reload system (runs always to handle config changes)
-    app.add_systems(
-      Update,
-      watch_palette_config
-        .after(handle_persistence_messages)
-        .before(update_streaming_windows)
-        .in_set(PixelWorldSet::PreSimulation),
-    );
-
-    // LUT polling system - runs after watch_palette_config
-    app.add_systems(
-      Update,
-      poll_lut_task
-        .after(watch_palette_config)
-        .before(update_streaming_windows)
-        .in_set(PixelWorldSet::PreSimulation),
-    );
-
     // Render-only systems
     app.add_systems(
       Update,
       (
-        upload_palette_if_dirty
-          .after(watch_palette_config)
+        upload_color_table_once
           .before(update_streaming_windows)
           .in_set(PixelWorldSet::PreSimulation),
         upload_dirty_chunks.in_set(PixelWorldSet::PostSimulation),
@@ -242,276 +217,35 @@ fn setup_shared_resources(world: &mut World) {
   };
   world.insert_resource(SharedChunkMesh(mesh));
 
-  let palette_texture = {
+  let color_table_texture = {
     let mut images = world.resource_mut::<Assets<Image>>();
-    crate::pixel_world::palette::create_palette_texture(&mut images)
+    crate::pixel_world::render::create_color_table_texture(&mut images)
   };
-  world.insert_resource(SharedPaletteTexture {
-    handle: palette_texture,
+  world.insert_resource(SharedColorTableTexture {
+    handle: color_table_texture,
     initialized: false,
   });
 }
 
-/// System: Initializes or updates the palette texture when GlobalPalette is
-/// dirty.
+/// System: Uploads the color table texture once when MaterialColorTable becomes
+/// available.
 #[cfg_attr(feature = "tracy", tracing::instrument(skip_all))]
-fn upload_palette_if_dirty(
-  mut palette_texture: ResMut<SharedPaletteTexture>,
+fn upload_color_table_once(
+  mut color_table_tex: ResMut<SharedColorTableTexture>,
   mut images: ResMut<Assets<Image>>,
-  mut global_palette: Option<ResMut<GlobalPalette>>,
+  color_table: Option<Res<MaterialColorTable>>,
 ) {
-  let Some(ref mut global_palette) = global_palette else {
-    return;
-  };
-
-  // Check if palette needs upload (dirty flag or not yet initialized)
-  if !global_palette.dirty && palette_texture.initialized {
+  if color_table_tex.initialized {
     return;
   }
 
-  if let Some(image) = images.get_mut(&palette_texture.handle) {
-    crate::pixel_world::palette::upload_palette(global_palette.as_ref(), image);
-    global_palette.dirty = false;
-    palette_texture.initialized = true;
-  }
-}
-
-/// System: Watches for PaletteConfig asset changes and rebuilds the palette.
-#[cfg_attr(feature = "tracy", tracing::instrument(skip_all))]
-fn watch_palette_config(
-  mut global_palette: Option<ResMut<GlobalPalette>>,
-  mut events: bevy::ecs::message::MessageReader<AssetEvent<PaletteConfig>>,
-  palette_configs: Res<Assets<PaletteConfig>>,
-  images: Res<Assets<Image>>,
-  asset_server: Res<AssetServer>,
-) {
-  let Some(ref mut global_palette) = global_palette else {
+  let Some(color_table) = color_table else {
     return;
   };
 
-  for event in events.read() {
-    if let AssetEvent::Modified { id } | AssetEvent::LoadedWithDependencies { id } = event {
-      // Check if this is our config
-      if global_palette
-        .config_handle
-        .as_ref()
-        .is_some_and(|h| h.id() != *id)
-      {
-        continue;
-      }
-
-      // Reload the config
-      if let Some(config) = palette_configs.get(*id) {
-        let colors = match &config.palette {
-          PaletteSource::Colors { colors } => colors_from_hex(colors),
-          PaletteSource::Image { image } => {
-            // Load the palette image
-            let image_handle: Handle<Image> = asset_server.load(image);
-            if let Some(img) = images.get(&image_handle) {
-              colors_from_image(img)
-            } else {
-              // Image not loaded yet, will retry on next event
-              continue;
-            }
-          }
-        };
-
-        global_palette.colors = colors;
-        global_palette.lut_config = config.lut.clone();
-        global_palette.start_lut_build();
-        global_palette.dirty = true;
-        info!("Palette reloaded from config (async LUT rebuild started)");
-      }
-    }
-  }
-}
-
-/// Tracks whether we've attempted to load the cached LUT this session.
-#[derive(Default)]
-struct LutCacheState {
-  load_attempted: bool,
-  #[cfg(not(target_family = "wasm"))]
-  save_needed: bool,
-}
-
-/// Result of checking LUT cache validity.
-enum CacheCheckResult {
-  /// Cache hit - LUT and hash are valid.
-  Hit(Box<[u8; 16_777_216]>, u64),
-  /// Cache miss - needs rebuild.
-  Miss,
-  /// Still loading, wait for next frame.
-  Loading,
-}
-
-/// Initiates loading of cached LUT via Bevy asset system.
-///
-/// Returns `true` if load was initiated and caller should wait.
-fn try_initiate_lut_cache_load(
-  cache_state: &mut LutCacheState,
-  lut_cache_handle: &mut Option<Handle<LutCacheAsset>>,
-  asset_server: &Option<Res<AssetServer>>,
-) -> bool {
-  if cache_state.load_attempted {
-    return false;
-  }
-
-  cache_state.load_attempted = true;
-
-  if let Some(server) = asset_server {
-    let handle: Handle<LutCacheAsset> = server.load(LUT_CACHE_PATH);
-    *lut_cache_handle = Some(handle);
-    true
-  } else {
-    false
-  }
-}
-
-/// Checks if the cached LUT is valid for the expected hash.
-fn check_lut_cache_validity(
-  lut_cache_handle: &mut Option<Handle<LutCacheAsset>>,
-  lut_assets: &Option<Res<Assets<LutCacheAsset>>>,
-  asset_server: &Option<Res<AssetServer>>,
-  expected_hash: u64,
-) -> CacheCheckResult {
-  let Some(ref handle) = *lut_cache_handle else {
-    return CacheCheckResult::Miss;
-  };
-
-  let Some(assets) = lut_assets else {
-    *lut_cache_handle = None;
-    return CacheCheckResult::Miss;
-  };
-
-  match asset_server.as_ref().map(|s| s.load_state(handle)) {
-    Some(bevy::asset::LoadState::Loaded) => {
-      let result = if let Some(cache) = assets.get(handle) {
-        if let Some((lut, cached_hash)) = load_lut_from_bytes(&cache.0) {
-          if cached_hash == expected_hash {
-            CacheCheckResult::Hit(lut, cached_hash)
-          } else {
-            info!("LUT cache hash mismatch, rebuilding");
-            CacheCheckResult::Miss
-          }
-        } else {
-          warn!("LUT cache corrupted, rebuilding");
-          CacheCheckResult::Miss
-        }
-      } else {
-        CacheCheckResult::Miss
-      };
-      *lut_cache_handle = None;
-      result
-    }
-    Some(bevy::asset::LoadState::Failed(_)) => {
-      debug!("LUT cache not found, building");
-      *lut_cache_handle = None;
-      CacheCheckResult::Miss
-    }
-    Some(bevy::asset::LoadState::Loading | bevy::asset::LoadState::NotLoaded) => {
-      CacheCheckResult::Loading
-    }
-    None => {
-      *lut_cache_handle = None;
-      CacheCheckResult::Miss
-    }
-  }
-}
-
-/// Saves LUT cache to disk (native only).
-#[cfg(not(target_family = "wasm"))]
-fn save_lut_cache(palette: &GlobalPalette) {
-  let Some(lut_data) = palette.lut_data() else {
-    return;
-  };
-
-  let hash = palette.compute_hash();
-  let bytes = save_lut_to_bytes(lut_data, hash);
-
-  let assets_path = std::path::Path::new("assets").join(LUT_CACHE_PATH);
-  match std::fs::write(&assets_path, &bytes) {
-    Ok(()) => info!(
-      "LUT cache saved to {} ({} bytes compressed)",
-      assets_path.display(),
-      bytes.len()
-    ),
-    Err(e) => warn!("Failed to save LUT cache: {}", e),
-  }
-}
-
-/// System: Polls the LUT build task for completion.
-///
-/// On first run, attempts to load cached LUT from `assets/lut.bin.lz4`.
-/// If cache is valid (hash matches), uses it directly.
-/// If cache is missing/invalid, rebuilds synchronously and saves (native only).
-/// Hot-reload rebuilds use async to keep the old LUT usable during rebuild.
-#[cfg_attr(feature = "tracy", tracing::instrument(skip_all))]
-fn poll_lut_task(
-  mut global_palette: Option<ResMut<GlobalPalette>>,
-  rendering: Option<Res<RenderingEnabled>>,
-  async_behavior: Option<Res<AsyncTaskBehavior>>,
-  asset_server: Option<Res<AssetServer>>,
-  lut_assets: Option<Res<Assets<LutCacheAsset>>>,
-  mut lut_cache_handle: Local<Option<Handle<LutCacheAsset>>>,
-  mut cache_state: Local<LutCacheState>,
-) {
-  let Some(ref mut palette) = global_palette else {
-    return;
-  };
-
-  // Initial build (no LUT exists yet)
-  if !palette.lut_ready() && !palette.lut_building() {
-    // Try loading cached LUT
-    if try_initiate_lut_cache_load(&mut cache_state, &mut lut_cache_handle, &asset_server) {
-      return;
-    }
-
-    // Check cache validity
-    let expected_hash = palette.compute_hash();
-    match check_lut_cache_validity(
-      &mut lut_cache_handle,
-      &lut_assets,
-      &asset_server,
-      expected_hash,
-    ) {
-      CacheCheckResult::Hit(lut, hash) => {
-        palette.set_lut_from_cache(lut, hash);
-        info!("LUT loaded from cache (hash matched)");
-        return;
-      }
-      CacheCheckResult::Loading => return,
-      CacheCheckResult::Miss => {}
-    }
-
-    // Cache miss - rebuild synchronously
-    let config = palette.lut_config.clone();
-    palette.rebuild_lut(config);
-    info!("LUT built synchronously (initial)");
-
-    #[cfg(not(target_family = "wasm"))]
-    {
-      cache_state.save_needed = true;
-    }
-
-    return;
-  }
-
-  // Save LUT cache after rebuild (native only)
-  #[cfg(not(target_family = "wasm"))]
-  if cache_state.save_needed && palette.lut_ready() {
-    cache_state.save_needed = false;
-    save_lut_cache(palette.as_ref());
-  }
-
-  // Poll pending async rebuild (from hot-reload)
-  let block = should_block_tasks(rendering, async_behavior);
-  if palette.poll_lut(block) {
-    info!("LUT async rebuild completed");
-
-    #[cfg(not(target_family = "wasm"))]
-    {
-      cache_state.save_needed = true;
-    }
+  if let Some(image) = images.get_mut(&color_table_tex.handle) {
+    upload_color_table(&color_table, image);
+    color_table_tex.initialized = true;
   }
 }
 

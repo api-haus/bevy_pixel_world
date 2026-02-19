@@ -23,11 +23,11 @@ pub struct StreamingCamera;
 #[derive(Resource)]
 pub(crate) struct SharedChunkMesh(pub Handle<Mesh>);
 
-/// Shared palette texture for GPU-side color lookup.
+/// Shared color table texture for GPU-side color lookup.
 #[derive(Resource)]
-pub(crate) struct SharedPaletteTexture {
+pub(crate) struct SharedColorTableTexture {
   pub handle: Handle<Image>,
-  /// Whether the palette has been populated from Materials.
+  /// Whether the color table has been populated from Materials.
   pub initialized: bool,
 }
 
@@ -43,7 +43,7 @@ pub(crate) fn update_streaming_windows(
   mut worlds: Query<(Entity, &mut PixelWorld)>,
   mut images: Option<ResMut<Assets<Image>>>,
   mut materials: Option<ResMut<Assets<ChunkMaterial>>>,
-  palette: Option<Res<SharedPaletteTexture>>,
+  color_table: Option<Res<SharedColorTableTexture>>,
   mut persistence_tasks: ResMut<PersistenceTasks>,
   mut unloading_chunks: ResMut<UnloadingChunks>,
   persistence_control: Option<Res<PersistenceControl>>,
@@ -53,7 +53,7 @@ pub(crate) fn update_streaming_windows(
     return;
   };
 
-  let palette_handle = palette.as_ref().map(|p| p.handle.clone());
+  let color_table_handle = color_table.as_ref().map(|p| p.handle.clone());
   // Check if persistence is available AND enabled (not in editor mode).
   // Also check pending init for WASM async initialization.
   let persistence_enabled =
@@ -110,7 +110,7 @@ pub(crate) fn update_streaming_windows(
         &mut world,
         images.as_deref_mut(),
         materials.as_deref_mut(),
-        palette_handle.clone(),
+        color_table_handle.clone(),
         pos,
         slot_idx,
       );
@@ -124,7 +124,7 @@ fn spawn_chunk_entity(
   world: &mut PixelWorld,
   images: Option<&mut Assets<Image>>,
   materials: Option<&mut Assets<ChunkMaterial>>,
-  palette_handle: Option<Handle<Image>>,
+  color_table_handle: Option<Handle<Image>>,
   pos: ChunkPos,
   slot_idx: SlotIndex,
 ) {
@@ -148,14 +148,14 @@ fn spawn_chunk_entity(
     } else {
       materials.add(ChunkMaterial {
         pixel_texture: Some(texture.clone()),
-        palette_texture: palette_handle.clone(),
+        color_table_texture: color_table_handle.clone(),
       })
     };
 
     // Update material textures if reusing
     if let Some(mat) = materials.get_mut(&material) {
       mat.pixel_texture = Some(texture.clone());
-      mat.palette_texture = palette_handle;
+      mat.color_table_texture = color_table_handle;
     }
 
     let mesh = world.mesh().clone();

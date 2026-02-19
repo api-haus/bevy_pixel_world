@@ -13,7 +13,6 @@ pub mod bodies_plugin;
 pub mod buoyancy;
 pub mod collision;
 pub mod coords;
-pub mod creative_mode;
 pub mod debug_camera;
 pub mod debug_controller;
 pub mod debug_controller_ui;
@@ -21,7 +20,6 @@ pub mod debug_shim;
 pub mod diagnostics;
 pub use diagnostics::profile;
 pub mod material;
-pub mod palette;
 pub mod persistence;
 pub mod pixel;
 pub mod pixel_awareness;
@@ -50,15 +48,10 @@ pub use coords::{
   CHUNK_SIZE, ChunkPos, ColorIndex, LocalPos, MaterialId, TILE_SIZE, TilePos, WorldFragment,
   WorldPos, WorldRect,
 };
-pub use creative_mode::CreativeModePlugins;
 pub use debug_camera::{CameraZoom, DebugVirtualCamera, PixelDebugControllerCameraPlugin};
 pub use debug_controller::{BrushState, PixelDebugControllerPlugin, UiPointerState};
 pub use debug_controller_ui::{BrushUiPlugin, BrushUiVisible, brush_controls_ui};
 pub use material::{Material, Materials, MaterialsConfig, PhysicsState, ids as material_ids};
-pub use palette::{
-  DistanceFunction, DitherMode, GlobalPalette, LutCacheAsset, LutConfig, PaletteConfig,
-  PalettePlugin, PaletteSource, PalettizeOnLoad, palettize_image, palettize_image_in_place,
-};
 pub use persistence::{PixelBodyRecord, WorldSave};
 pub use pixel::{Pixel, PixelFlags, PixelSurface};
 pub use pixel_awareness::GridSampleConfig;
@@ -74,9 +67,9 @@ pub use pixel_camera::{
 pub use plugin_bundle::PixelWorldFullBundle;
 pub use primitives::{Chunk, Surface};
 pub use render::{
-  ChunkMaterial, Rgba, create_chunk_quad, create_palette_texture, create_pixel_texture,
-  create_texture, materialize, rgb, spawn_static_chunk, upload_palette, upload_pixels,
-  upload_surface,
+  ChunkMaterial, MaterialColorTable, Rgba, create_chunk_quad, create_color_table_texture,
+  create_pixel_texture, create_texture, materialize, rgb, spawn_static_chunk, upload_color_table,
+  upload_pixels, upload_surface,
 };
 pub use schedule::{PixelWorldSet, SimulationPhase};
 pub use seeding::{ChunkSeeder, MaterialSeeder, NoiseSeeder, presets as noise_presets};
@@ -205,11 +198,8 @@ impl Plugin for PixelWorldPlugin {
     // Initialize Materials registry (users can override by inserting before plugin)
     app.init_resource::<Materials>();
 
-    // Initialize palette system - builds GlobalPalette from Materials
-    app.add_plugins(palette::PalettePlugin);
-    // Don't use init_resource (would create grayscale default); instead add startup
-    // system
-    app.add_systems(PreStartup, init_palette_from_materials);
+    // Build MaterialColorTable from Materials at startup
+    app.add_systems(PreStartup, init_color_table_from_materials);
 
     // Store default config as resource for SpawnPixelWorld
     app.insert_resource(DefaultPixelWorldConfig(self.config.clone()));
@@ -274,12 +264,7 @@ pub struct DefaultPixelWorldConfig(pub PixelWorldConfig);
 #[derive(Resource)]
 pub struct DefaultPersistenceConfig(pub PersistenceConfig);
 
-/// Startup system: Initializes GlobalPalette from the Materials registry.
-///
-/// Note: The LUT build is deferred until the first frame of Update when
-/// poll_lut_task runs. This ensures proper initialization of task pools.
-fn init_palette_from_materials(mut commands: Commands, materials: Res<Materials>) {
-  let palette = palette::GlobalPalette::from_materials(&materials, palette::LutConfig::default());
-  // Don't start LUT build here - poll_lut_task will start it on first run
-  commands.insert_resource(palette);
+/// Startup system: Builds MaterialColorTable from the Materials registry.
+fn init_color_table_from_materials(mut commands: Commands, materials: Res<Materials>) {
+  commands.insert_resource(render::MaterialColorTable::from_materials(&materials));
 }

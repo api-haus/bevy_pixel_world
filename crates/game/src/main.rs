@@ -1,21 +1,13 @@
-mod ambiance;
-mod config;
+mod characters;
 mod console;
-mod core;
-#[cfg(feature = "editor")]
-mod editor;
-mod input;
-mod platform;
-mod player;
-mod time_of_day;
-mod visual_debug;
-mod world;
+mod environment;
+mod gameplay;
 
 use bevy::{asset::AssetMetaCheck, prelude::*, window::WindowResolution};
 use game::pixel_world;
 
 fn main() {
-  let (platform_config, embedded_assets) = platform::init();
+  let (platform_config, embedded_assets) = gameplay::platform::init();
 
   // Load game config for window setup
   let config_str = embedded_assets
@@ -24,7 +16,8 @@ fn main() {
     .unwrap_or_else(|| {
       std::fs::read_to_string("assets/config/game.config.toml").expect("Failed to read config file")
     });
-  let config: config::GameConfig = toml::from_str(&config_str).expect("Failed to parse config");
+  let config: gameplay::config::GameConfig =
+    toml::from_str(&config_str).expect("Failed to parse config");
 
   let mut app = App::new();
 
@@ -69,22 +62,12 @@ fn main() {
         // Disable 3D PBR plugin - removes SSAO, atmosphere, environment map warnings on WebGL2
         .disable::<bevy::pbr::PbrPlugin>(),
     )
-    .add_plugins(config::ConfigPlugin)
-    .add_plugins(core::CorePlugin)
-    .add_plugins(time_of_day::TimeOfDayPlugin)
-    .add_plugins(ambiance::Ambiance2DPlugin)
-    .add_plugins(input::InputPlugin)
-    .add_plugins(player::PlayerPlugin);
-
-  // Always add procedural world with noise terrain
-  app.add_plugins(world::WorldPlugin::new("assets/config/materials.toml"));
-
-  // Editor mode: add level editor on top
-  #[cfg(feature = "editor")]
-  app.add_plugins(editor::EditorPlugin);
-
-  app.add_plugins(visual_debug::VisualDebugPlugin);
-  app.add_plugins(console::ConsolePlugins);
+    .add_plugins(gameplay::GameplayPlugin::new(
+      "assets/config/materials.toml",
+    ))
+    .add_plugins(characters::CharactersPlugin)
+    .add_plugins(environment::EnvironmentPlugin)
+    .add_plugins(console::ConsolePlugins);
   // DiagnosticsPlugin is already added by PixelWorldFullBundle
 
   app.run();

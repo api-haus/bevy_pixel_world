@@ -431,12 +431,12 @@ fn style_ansi_text(str: &str, config: &ConsoleConfiguration) -> LayoutJob {
 
     for o in overrides {
       match o {
-        TextFormattingOverride::Bold => current_style.font_id.size = 16f32, /* no support for
-                                                                              * bold font families
-                                                                              * in egui TODO:
-                                                                              * when egui supports
-                                                                              * bold font families,
-                                                                              * use them here */
+        TextFormattingOverride::Bold => current_style.font_id.size = 16f32, /* no support for */
+        // bold font families
+        // in egui TODO:
+        // when egui supports
+        // bold font families,
+        // use them here
         TextFormattingOverride::Dim => {
           // no support for dim font families in egui TODO: when egui supports dim font
           // families, use them here

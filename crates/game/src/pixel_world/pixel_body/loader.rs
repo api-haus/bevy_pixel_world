@@ -7,8 +7,7 @@ use bevy::prelude::*;
 
 use super::PixelBody;
 use crate::pixel_world::coords::{ColorIndex, MaterialId};
-use crate::pixel_world::material::ids as material_ids;
-use crate::pixel_world::palette::GlobalPalette;
+use crate::pixel_world::material::{Materials, ids as material_ids};
 use crate::pixel_world::pixel::Pixel;
 
 /// Finds the best matching color within a material's 8-color palette.
@@ -20,20 +19,14 @@ fn find_best_material_color(
   g: u8,
   b: u8,
   material: MaterialId,
-  palette: &GlobalPalette,
+  materials: &Materials,
 ) -> ColorIndex {
-  let base_idx = (material.0 as usize) * 8;
+  let mat = materials.get(material);
   let mut best_offset = 0u8;
   let mut best_dist = u32::MAX;
 
   // Check each of the material's 8 palette colors
-  for offset in 0..8 {
-    let palette_idx = base_idx + offset;
-    if palette_idx >= 256 {
-      break;
-    }
-
-    let pc = palette.colors[palette_idx];
+  for (offset, pc) in mat.palette.iter().enumerate() {
     let dr = (r as i32 - pc.red as i32).unsigned_abs();
     let dg = (g as i32 - pc.green as i32).unsigned_abs();
     let db = (b as i32 - pc.blue as i32).unsigned_abs();
@@ -67,26 +60,27 @@ fn find_best_material_color(
 pub struct PixelBodyLoader;
 
 impl PixelBodyLoader {
-  /// Creates a PixelBody from a loaded Image asset using the global palette.
+  /// Creates a PixelBody from a loaded Image asset using the materials
+  /// registry.
   ///
   /// Converts RGBA pixels to material + color:
   /// - Alpha < 128: void (not in shape mask)
-  /// - Alpha >= 128: solid material with color index from palette LUT
+  /// - Alpha >= 128: solid material with best-matching color index
   ///
   /// The material defaults to STONE for solid pixels.
-  pub fn from_image(image: &Image, palette: &GlobalPalette) -> Option<PixelBody> {
-    Self::from_image_with_material(image, material_ids::STONE, palette)
+  pub fn from_image(image: &Image, materials: &Materials) -> Option<PixelBody> {
+    Self::from_image_with_material(image, material_ids::STONE, materials)
   }
 
   /// Creates a PixelBody from a loaded Image asset with a specific material.
   ///
   /// Converts RGBA pixels to the specified material + color:
   /// - Alpha < 128: void (not in shape mask)
-  /// - Alpha >= 128: specified material with color index from palette LUT
+  /// - Alpha >= 128: specified material with best-matching color index
   pub fn from_image_with_material(
     image: &Image,
     material: MaterialId,
-    palette: &GlobalPalette,
+    materials: &Materials,
   ) -> Option<PixelBody> {
     let width = image.width();
     let height = image.height();
@@ -133,7 +127,7 @@ impl PixelBodyLoader {
         }
 
         // Find the best match within the material's 8-color palette
-        let color = find_best_material_color(r, g, b, material, palette);
+        let color = find_best_material_color(r, g, b, material, materials);
 
         body.set_pixel(x, surface_y, Pixel::new(material, color));
       }

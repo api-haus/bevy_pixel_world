@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_console::{ConsoleCommand, reply};
 use clap::Parser;
 
-use crate::time_of_day::TimeOfDay;
+use crate::environment::time_of_day::TimeOfDay;
 
 #[derive(Parser, ConsoleCommand)]
 #[command(name = "time")]
