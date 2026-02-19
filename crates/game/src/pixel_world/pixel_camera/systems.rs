@@ -75,23 +75,16 @@ pub fn pixel_camera_snap(
     let delta_world = logical_pos - Vec2::new(snapped_x, snapped_y);
 
     // Convert to UV offset for blit shader
-    // Target size includes margin, so we need viewport dimensions
-    let margin = config.margin;
-    let viewport_width = state.target_size.x - margin * 2;
-    let viewport_height = state.target_size.y - margin * 2;
-
-    if viewport_width > 0 && viewport_height > 0 {
+    if state.target_size.x > 0 && state.target_size.y > 0 {
       // Delta in pixels
       let delta_pixels = delta_world / pixel_world_size;
 
       // Delta in UV space (relative to total target size)
-      // Both axes have same sign because:
-      // - Higher delta means camera should be further right/up
-      // - To show that view, sample from further right/down in texture
-      // - UV coordinates: U+ is right, V+ is down
+      // X: positive delta -> sample further right -> positive U offset
+      // Y: positive delta -> sample further UP -> negative V offset (V+ is down)
       let delta_uv = Vec2::new(
         delta_pixels.x / state.target_size.x as f32,
-        delta_pixels.y / state.target_size.y as f32,
+        -delta_pixels.y / state.target_size.y as f32,
       );
 
       state.subpixel_offset_uv = if config.subpixel_smoothing {

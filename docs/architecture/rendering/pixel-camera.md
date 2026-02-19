@@ -136,7 +136,7 @@ Target size = viewport + (2 * margin)
 
 When blitting, the sampling UV is offset by the subpixel delta:
 
-- Delta of (0.3, 0.2) shifts sample point right and up
+- Delta of (0.3, 0.2) shifts sample point right and down (Y negated: world Y+ is up, UV V+ is down)
 - Margin ensures we never sample outside valid pixels
 
 ### Snap Calculation
@@ -152,7 +152,8 @@ snapped_pos = round(logical_pos / pixel_world_size) * pixel_world_size
 delta_world = logical_pos - snapped_pos
 
 // Convert to UV offset for blit shader
-delta_uv = delta_world / (pixel_world_size * target_size)
+delta_uv.x =  delta_world.x / (pixel_world_size * target_size.x)
+delta_uv.y = -delta_world.y / (pixel_world_size * target_size.y)
 ```
 
 ## Resources
