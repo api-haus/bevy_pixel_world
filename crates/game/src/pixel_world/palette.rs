@@ -398,91 +398,43 @@ pub fn save_lut_to_bytes(lut: &[u8; 16_777_216], hash: u64) -> Vec<u8> {
   result
 }
 
-/// Builds the 16MB RGB→palette LUT.
-pub fn build_lut(
+/// 2x2 Bayer dithering matrix thresholds.
+const BAYER_2X2: [[f32; 2]; 2] = [[0.0, 0.5], [0.75, 0.25]];
+
+/// Maps a single RGB value to its palette index.
+///
+/// Shared logic for both sequential and parallel LUT building.
+#[inline]
+fn map_rgb_to_palette(
+  r: u8,
+  g: u8,
+  b: u8,
   colors: &[Rgba; 256],
+  palette_oklab: &[Oklab],
   distance_fn: DistanceFunction,
   mode: DitherMode,
-) -> Box<[u8; 16_777_216]> {
-  // Preallocate the 16MB buffer
-  let mut lut = vec![0u8; 16_777_216].into_boxed_slice();
-
-  // Precompute palette colors in the target color space
-  let palette_oklab: Vec<Oklab> = colors
-    .iter()
-    .map(|c| {
-      let srgb = Srgb::new(
-        c.red as f32 / 255.0,
-        c.green as f32 / 255.0,
-        c.blue as f32 / 255.0,
-      );
-      srgb.into_color()
-    })
-    .collect();
-
-  // For dithering, we need the 4 nearest candidates
-  let bayer_2x2 = [[0.0, 0.5], [0.75, 0.25]];
-
+) -> u8 {
   match mode {
-    DitherMode::Nearest => {
-      for r in 0..=255u8 {
-        for g in 0..=255u8 {
-          for b in 0..=255u8 {
-            let idx = ((r as usize) << 16) | ((g as usize) << 8) | (b as usize);
-            lut[idx] = find_nearest(r, g, b, colors, &palette_oklab, distance_fn);
-          }
-        }
-      }
-    }
+    DitherMode::Nearest => find_nearest(r, g, b, colors, palette_oklab, distance_fn),
     DitherMode::Dither => {
-      // For dithering, store the threshold-selected candidate
-      // The position (r%2, g%2) determines which Bayer threshold to use
-      for r in 0..=255u8 {
-        for g in 0..=255u8 {
-          for b in 0..=255u8 {
-            let idx = ((r as usize) << 16) | ((g as usize) << 8) | (b as usize);
-
-            // Find 4 nearest candidates and their distances
-            let candidates = find_nearest_candidates(r, g, b, colors, &palette_oklab, distance_fn);
-
-            // Use r%2 and g%2 as Bayer matrix coordinates
-            let threshold = bayer_2x2[(r % 2) as usize][(g % 2) as usize];
-
-            // Interpolate between candidates based on threshold
-            // Pick candidate based on threshold position in distance range
-            let best = if threshold < 0.25 {
-              candidates[0].0
-            } else if threshold < 0.5 {
-              candidates[1].0
-            } else if threshold < 0.75 {
-              candidates[2].0
-            } else {
-              candidates[3].0
-            };
-
-            lut[idx] = best;
-          }
-        }
+      let candidates = find_nearest_candidates(r, g, b, colors, palette_oklab, distance_fn);
+      let threshold = BAYER_2X2[(r % 2) as usize][(g % 2) as usize];
+      if threshold < 0.25 {
+        candidates[0].0
+      } else if threshold < 0.5 {
+        candidates[1].0
+      } else if threshold < 0.75 {
+        candidates[2].0
+      } else {
+        candidates[3].0
       }
     }
   }
-
-  // Convert Vec to fixed-size array
-  let ptr = Box::into_raw(lut) as *mut [u8; 16_777_216];
-  unsafe { Box::from_raw(ptr) }
 }
 
-/// Builds the 16MB RGB→palette LUT using parallel iteration.
-///
-/// Uses Rayon to parallelize over the R dimension (256 independent chunks).
-/// This is significantly faster than the sequential version on multi-core CPUs.
-pub fn build_lut_parallel(
-  colors: [Rgba; 256],
-  distance_fn: DistanceFunction,
-  mode: DitherMode,
-) -> Box<[u8; 16_777_216]> {
-  // Precompute palette colors in OkLab space (used for OkLab distance)
-  let palette_oklab: [Oklab; 256] = std::array::from_fn(|i| {
+/// Precomputes OkLab palette colors from RGBA.
+fn compute_palette_oklab(colors: &[Rgba; 256]) -> [Oklab; 256] {
+  std::array::from_fn(|i| {
     let c = &colors[i];
     let srgb = Srgb::new(
       c.red as f32 / 255.0,
@@ -490,36 +442,51 @@ pub fn build_lut_parallel(
       c.blue as f32 / 255.0,
     );
     srgb.into_color()
-  });
+  })
+}
 
-  let bayer_2x2 = [[0.0f32, 0.5], [0.75, 0.25]];
+/// Builds the 16MB RGB→palette LUT (sequential).
+pub fn build_lut(
+  colors: &[Rgba; 256],
+  distance_fn: DistanceFunction,
+  mode: DitherMode,
+) -> Box<[u8; 16_777_216]> {
+  let mut lut = vec![0u8; 16_777_216].into_boxed_slice();
+  let palette_oklab = compute_palette_oklab(colors);
 
-  // Parallel over R dimension (256 independent 65536-byte chunks)
+  for r in 0..=255u8 {
+    for g in 0..=255u8 {
+      for b in 0..=255u8 {
+        let idx = ((r as usize) << 16) | ((g as usize) << 8) | (b as usize);
+        lut[idx] = map_rgb_to_palette(r, g, b, colors, &palette_oklab, distance_fn, mode);
+      }
+    }
+  }
+
+  let ptr = Box::into_raw(lut) as *mut [u8; 16_777_216];
+  unsafe { Box::from_raw(ptr) }
+}
+
+/// Builds the 16MB RGB→palette LUT (parallel via Rayon).
+///
+/// Parallelizes over the R dimension (256 independent 65536-byte chunks).
+pub fn build_lut_parallel(
+  colors: [Rgba; 256],
+  distance_fn: DistanceFunction,
+  mode: DitherMode,
+) -> Box<[u8; 16_777_216]> {
+  let palette_oklab = compute_palette_oklab(&colors);
+
   let lut_vec: Vec<u8> = (0u8..=255)
     .into_par_iter()
     .flat_map_iter(|r| {
       (0u8..=255).flat_map(move |g| {
-        (0u8..=255).map(move |b| match mode {
-          DitherMode::Nearest => find_nearest(r, g, b, &colors, &palette_oklab, distance_fn),
-          DitherMode::Dither => {
-            let candidates = find_nearest_candidates(r, g, b, &colors, &palette_oklab, distance_fn);
-            let threshold = bayer_2x2[(r % 2) as usize][(g % 2) as usize];
-            if threshold < 0.25 {
-              candidates[0].0
-            } else if threshold < 0.5 {
-              candidates[1].0
-            } else if threshold < 0.75 {
-              candidates[2].0
-            } else {
-              candidates[3].0
-            }
-          }
-        })
+        (0u8..=255)
+          .map(move |b| map_rgb_to_palette(r, g, b, &colors, &palette_oklab, distance_fn, mode))
       })
     })
     .collect();
 
-  // Convert to fixed-size array
   let ptr = Box::into_raw(lut_vec.into_boxed_slice()) as *mut [u8; 16_777_216];
   unsafe { Box::from_raw(ptr) }
 }
@@ -533,59 +500,15 @@ fn find_nearest(
   palette_oklab: &[Oklab],
   distance_fn: DistanceFunction,
 ) -> u8 {
+  let input = ColorInput::from_rgb(r, g, b, distance_fn);
   let mut best_idx = 0u8;
   let mut best_dist = f32::MAX;
 
-  match distance_fn {
-    DistanceFunction::Rgb => {
-      let rf = r as f32;
-      let gf = g as f32;
-      let bf = b as f32;
-      for (i, c) in colors.iter().enumerate() {
-        let dr = rf - c.red as f32;
-        let dg = gf - c.green as f32;
-        let db = bf - c.blue as f32;
-        let dist = dr * dr + dg * dg + db * db;
-        if dist < best_dist {
-          best_dist = dist;
-          best_idx = i as u8;
-        }
-      }
-    }
-    DistanceFunction::Hsl => {
-      // Convert source to HSL-ish (simplified: use hue angle distance + lightness)
-      let (h, s, l) = rgb_to_hsl(r, g, b);
-      for (i, c) in colors.iter().enumerate() {
-        let (h2, s2, l2) = rgb_to_hsl(c.red, c.green, c.blue);
-        // Hue is circular, compute minimal angular distance
-        let dh = {
-          let diff = (h - h2).abs();
-          if diff > 0.5 { 1.0 - diff } else { diff }
-        };
-        let ds = s - s2;
-        let dl = l - l2;
-        // Weight hue more heavily when saturation is high
-        let hue_weight = (s + s2) / 2.0;
-        let dist = dh * dh * hue_weight * 4.0 + ds * ds + dl * dl * 2.0;
-        if dist < best_dist {
-          best_dist = dist;
-          best_idx = i as u8;
-        }
-      }
-    }
-    DistanceFunction::Oklab => {
-      let srgb = Srgb::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-      let oklab: Oklab = srgb.into_color();
-      for (i, p) in palette_oklab.iter().enumerate() {
-        let dl = oklab.l - p.l;
-        let da = oklab.a - p.a;
-        let db = oklab.b - p.b;
-        let dist = dl * dl + da * da + db * db;
-        if dist < best_dist {
-          best_dist = dist;
-          best_idx = i as u8;
-        }
-      }
+  for i in 0..256 {
+    let dist = color_distance(&input, i, colors, palette_oklab);
+    if dist < best_dist {
+      best_dist = dist;
+      best_idx = i as u8;
     }
   }
 
@@ -601,48 +524,12 @@ fn find_nearest_candidates(
   palette_oklab: &[Oklab],
   distance_fn: DistanceFunction,
 ) -> [(u8, f32); 4] {
-  // Track the 4 best candidates
+  let input = ColorInput::from_rgb(r, g, b, distance_fn);
   let mut candidates: [(u8, f32); 4] = [(0, f32::MAX); 4];
 
-  match distance_fn {
-    DistanceFunction::Rgb => {
-      let rf = r as f32;
-      let gf = g as f32;
-      let bf = b as f32;
-      for (i, c) in colors.iter().enumerate() {
-        let dr = rf - c.red as f32;
-        let dg = gf - c.green as f32;
-        let db = bf - c.blue as f32;
-        let dist = dr * dr + dg * dg + db * db;
-        insert_candidate(&mut candidates, i as u8, dist);
-      }
-    }
-    DistanceFunction::Hsl => {
-      let (h, s, l) = rgb_to_hsl(r, g, b);
-      for (i, c) in colors.iter().enumerate() {
-        let (h2, s2, l2) = rgb_to_hsl(c.red, c.green, c.blue);
-        let dh = {
-          let diff = (h - h2).abs();
-          if diff > 0.5 { 1.0 - diff } else { diff }
-        };
-        let ds = s - s2;
-        let dl = l - l2;
-        let hue_weight = (s + s2) / 2.0;
-        let dist = dh * dh * hue_weight * 4.0 + ds * ds + dl * dl * 2.0;
-        insert_candidate(&mut candidates, i as u8, dist);
-      }
-    }
-    DistanceFunction::Oklab => {
-      let srgb = Srgb::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-      let oklab: Oklab = srgb.into_color();
-      for (i, p) in palette_oklab.iter().enumerate() {
-        let dl = oklab.l - p.l;
-        let da = oklab.a - p.a;
-        let db = oklab.b - p.b;
-        let dist = dl * dl + da * da + db * db;
-        insert_candidate(&mut candidates, i as u8, dist);
-      }
-    }
+  for i in 0..256 {
+    let dist = color_distance(&input, i, colors, palette_oklab);
+    insert_candidate(&mut candidates, i as u8, dist);
   }
 
   candidates
@@ -660,6 +547,75 @@ fn insert_candidate(candidates: &mut [(u8, f32); 4], idx: u8, dist: f32) {
     pos -= 1;
   }
   candidates[pos] = (idx, dist);
+}
+
+/// Pre-computed input color in the target color space.
+///
+/// Avoids redundant conversions when comparing against all 256 palette colors.
+enum ColorInput {
+  Rgb { r: f32, g: f32, b: f32 },
+  Hsl { h: f32, s: f32, l: f32 },
+  Oklab(Oklab),
+}
+
+impl ColorInput {
+  /// Creates a ColorInput from RGB values in the specified color space.
+  fn from_rgb(r: u8, g: u8, b: u8, distance_fn: DistanceFunction) -> Self {
+    match distance_fn {
+      DistanceFunction::Rgb => Self::Rgb {
+        r: r as f32,
+        g: g as f32,
+        b: b as f32,
+      },
+      DistanceFunction::Hsl => {
+        let (h, s, l) = rgb_to_hsl(r, g, b);
+        Self::Hsl { h, s, l }
+      }
+      DistanceFunction::Oklab => {
+        let srgb = Srgb::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        Self::Oklab(srgb.into_color())
+      }
+    }
+  }
+}
+
+/// Computes squared distance between an input color and a palette color.
+#[inline]
+fn color_distance(
+  input: &ColorInput,
+  palette_idx: usize,
+  colors: &[Rgba; 256],
+  palette_oklab: &[Oklab],
+) -> f32 {
+  let c = &colors[palette_idx];
+  match input {
+    ColorInput::Rgb { r, g, b } => {
+      let dr = r - c.red as f32;
+      let dg = g - c.green as f32;
+      let db = b - c.blue as f32;
+      dr * dr + dg * dg + db * db
+    }
+    ColorInput::Hsl { h, s, l } => {
+      let (h2, s2, l2) = rgb_to_hsl(c.red, c.green, c.blue);
+      // Hue is circular, compute minimal angular distance
+      let dh = {
+        let diff = (h - h2).abs();
+        if diff > 0.5 { 1.0 - diff } else { diff }
+      };
+      let ds = s - s2;
+      let dl = l - l2;
+      // Weight hue more heavily when saturation is high
+      let hue_weight = (s + s2) / 2.0;
+      dh * dh * hue_weight * 4.0 + ds * ds + dl * dl * 2.0
+    }
+    ColorInput::Oklab(oklab) => {
+      let p = &palette_oklab[palette_idx];
+      let dl = oklab.l - p.l;
+      let da = oklab.a - p.a;
+      let db = oklab.b - p.b;
+      dl * dl + da * da + db * db
+    }
+  }
 }
 
 /// Converts RGB to HSL (all components in 0.0-1.0 range).

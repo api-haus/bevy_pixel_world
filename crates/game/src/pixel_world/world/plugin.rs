@@ -334,6 +334,111 @@ struct LutCacheState {
   save_needed: bool,
 }
 
+/// Result of checking LUT cache validity.
+enum CacheCheckResult {
+  /// Cache hit - LUT and hash are valid.
+  Hit(Box<[u8; 16_777_216]>, u64),
+  /// Cache miss - needs rebuild.
+  Miss,
+  /// Still loading, wait for next frame.
+  Loading,
+}
+
+/// Initiates loading of cached LUT via Bevy asset system.
+///
+/// Returns `true` if load was initiated and caller should wait.
+fn try_initiate_lut_cache_load(
+  cache_state: &mut LutCacheState,
+  lut_cache_handle: &mut Option<Handle<LutCacheAsset>>,
+  asset_server: &Option<Res<AssetServer>>,
+) -> bool {
+  if cache_state.load_attempted {
+    return false;
+  }
+
+  cache_state.load_attempted = true;
+
+  if let Some(server) = asset_server {
+    let handle: Handle<LutCacheAsset> = server.load(LUT_CACHE_PATH);
+    *lut_cache_handle = Some(handle);
+    true
+  } else {
+    false
+  }
+}
+
+/// Checks if the cached LUT is valid for the expected hash.
+fn check_lut_cache_validity(
+  lut_cache_handle: &mut Option<Handle<LutCacheAsset>>,
+  lut_assets: &Option<Res<Assets<LutCacheAsset>>>,
+  asset_server: &Option<Res<AssetServer>>,
+  expected_hash: u64,
+) -> CacheCheckResult {
+  let Some(ref handle) = *lut_cache_handle else {
+    return CacheCheckResult::Miss;
+  };
+
+  let Some(assets) = lut_assets else {
+    *lut_cache_handle = None;
+    return CacheCheckResult::Miss;
+  };
+
+  match asset_server.as_ref().map(|s| s.load_state(handle)) {
+    Some(bevy::asset::LoadState::Loaded) => {
+      let result = if let Some(cache) = assets.get(handle) {
+        if let Some((lut, cached_hash)) = load_lut_from_bytes(&cache.0) {
+          if cached_hash == expected_hash {
+            CacheCheckResult::Hit(lut, cached_hash)
+          } else {
+            info!("LUT cache hash mismatch, rebuilding");
+            CacheCheckResult::Miss
+          }
+        } else {
+          warn!("LUT cache corrupted, rebuilding");
+          CacheCheckResult::Miss
+        }
+      } else {
+        CacheCheckResult::Miss
+      };
+      *lut_cache_handle = None;
+      result
+    }
+    Some(bevy::asset::LoadState::Failed(_)) => {
+      debug!("LUT cache not found, building");
+      *lut_cache_handle = None;
+      CacheCheckResult::Miss
+    }
+    Some(bevy::asset::LoadState::Loading | bevy::asset::LoadState::NotLoaded) => {
+      CacheCheckResult::Loading
+    }
+    None => {
+      *lut_cache_handle = None;
+      CacheCheckResult::Miss
+    }
+  }
+}
+
+/// Saves LUT cache to disk (native only).
+#[cfg(not(target_family = "wasm"))]
+fn save_lut_cache(palette: &GlobalPalette) {
+  let Some(lut_data) = palette.lut_data() else {
+    return;
+  };
+
+  let hash = palette.compute_hash();
+  let bytes = save_lut_to_bytes(lut_data, hash);
+
+  let assets_path = std::path::Path::new("assets").join(LUT_CACHE_PATH);
+  match std::fs::write(&assets_path, &bytes) {
+    Ok(()) => info!(
+      "LUT cache saved to {} ({} bytes compressed)",
+      assets_path.display(),
+      bytes.len()
+    ),
+    Err(e) => warn!("Failed to save LUT cache: {}", e),
+  }
+}
+
 /// System: Polls the LUT build task for completion.
 ///
 /// On first run, attempts to load cached LUT from `assets/lut.bin.lz4`.
@@ -356,62 +461,33 @@ fn poll_lut_task(
 
   // Initial build (no LUT exists yet)
   if !palette.lut_ready() && !palette.lut_building() {
+    // Try loading cached LUT
+    if try_initiate_lut_cache_load(&mut cache_state, &mut lut_cache_handle, &asset_server) {
+      return;
+    }
+
+    // Check cache validity
     let expected_hash = palette.compute_hash();
-
-    // Try loading cached LUT via Bevy asset system
-    if !cache_state.load_attempted {
-      cache_state.load_attempted = true;
-
-      if let Some(ref server) = asset_server {
-        let handle: Handle<LutCacheAsset> = server.load(LUT_CACHE_PATH);
-        *lut_cache_handle = Some(handle);
-        // Don't block here - we'll check on the next frame
+    match check_lut_cache_validity(
+      &mut lut_cache_handle,
+      &lut_assets,
+      &asset_server,
+      expected_hash,
+    ) {
+      CacheCheckResult::Hit(lut, hash) => {
+        palette.set_lut_from_cache(lut, hash);
+        info!("LUT loaded from cache (hash matched)");
         return;
       }
+      CacheCheckResult::Loading => return,
+      CacheCheckResult::Miss => {}
     }
 
-    // Check if cached LUT is loaded and valid
-    if let Some(ref handle) = *lut_cache_handle {
-      if let Some(ref assets) = lut_assets {
-        match asset_server.as_ref().map(|s| s.load_state(handle)) {
-          Some(bevy::asset::LoadState::Loaded) => {
-            if let Some(cache) = assets.get(handle) {
-              if let Some((lut, cached_hash)) = load_lut_from_bytes(&cache.0) {
-                if cached_hash == expected_hash {
-                  palette.set_lut_from_cache(lut, cached_hash);
-                  info!("LUT loaded from cache (hash matched)");
-                  *lut_cache_handle = None;
-                  return;
-                }
-                info!("LUT cache hash mismatch, rebuilding");
-              } else {
-                warn!("LUT cache corrupted, rebuilding");
-              }
-            }
-            *lut_cache_handle = None;
-          }
-          Some(bevy::asset::LoadState::Failed(_)) => {
-            // Cache doesn't exist or failed to load - that's fine, we'll build it
-            debug!("LUT cache not found, building");
-            *lut_cache_handle = None;
-          }
-          Some(bevy::asset::LoadState::Loading) | Some(bevy::asset::LoadState::NotLoaded) => {
-            // Still loading, wait
-            return;
-          }
-          None => {
-            *lut_cache_handle = None;
-          }
-        }
-      }
-    }
-
-    // Cache miss or invalid - rebuild synchronously
+    // Cache miss - rebuild synchronously
     let config = palette.lut_config.clone();
     palette.rebuild_lut(config);
     info!("LUT built synchronously (initial)");
 
-    // Mark for saving on native
     #[cfg(not(target_family = "wasm"))]
     {
       cache_state.save_needed = true;
@@ -424,21 +500,7 @@ fn poll_lut_task(
   #[cfg(not(target_family = "wasm"))]
   if cache_state.save_needed && palette.lut_ready() {
     cache_state.save_needed = false;
-    if let Some(lut_data) = palette.lut_data() {
-      let hash = palette.compute_hash();
-      let bytes = save_lut_to_bytes(lut_data, hash);
-
-      // Save to assets directory
-      let assets_path = std::path::Path::new("assets").join(LUT_CACHE_PATH);
-      match std::fs::write(&assets_path, &bytes) {
-        Ok(()) => info!(
-          "LUT cache saved to {} ({} bytes compressed)",
-          assets_path.display(),
-          bytes.len()
-        ),
-        Err(e) => warn!("Failed to save LUT cache: {}", e),
-      }
-    }
+    save_lut_cache(palette.as_ref());
   }
 
   // Poll pending async rebuild (from hot-reload)
@@ -446,7 +508,6 @@ fn poll_lut_task(
   if palette.poll_lut(block) {
     info!("LUT async rebuild completed");
 
-    // Save updated cache on native
     #[cfg(not(target_family = "wasm"))]
     {
       cache_state.save_needed = true;
