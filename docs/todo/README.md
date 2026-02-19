@@ -2,6 +2,13 @@
 
 Task tracking for sim2d development. Each file focuses on a specific area.
 
+## Critical Bugs
+
+| File | Description | Priority |
+|------|-------------|----------|
+| [pixel-camera-alignment.md](pixel-camera-alignment.md) | Stepping artifacts, not smooth in motion | **Critical** |
+| [stale-tile-collision.md](stale-tile-collision.md) | Tile colliders stuck, don't update near player | **Critical** |
+
 ## Active Development (Phases 5.3-5.5)
 
 | File | Status | Priority |
@@ -14,7 +21,8 @@ Task tracking for sim2d development. Each file focuses on a specific area.
 
 | File | Status | Priority |
 |------|--------|----------|
-| [crate-merge.md](crate-merge.md) | Not started | **High** |
+| [crate-merge.md](crate-merge.md) | **Done** | ~~High~~ |
+| [fix-game-tests.md](fix-game-tests.md) | Tests broken after merge | Medium |
 | [refactoring.md](refactoring.md) | Summary of refactoring tasks | Low |
 | [small-tasks.md](small-tasks.md) | Misc fixes and quality | Low |
 
@@ -47,11 +55,11 @@ Task tracking for sim2d development. Each file focuses on a specific area.
 ## Quick Reference
 
 **Next actionable tasks:**
-1. Merge bevy_pixel_world into game crate
-2. Phase 5.4: Player dig/place tools
-3. Phase 5.5: Free-cam toggle
+1. Fix pixel camera alignment (stepping artifacts)
+2. Fix stale tile collision (stuck colliders)
+3. Phase 5.4: Player dig/place tools
 
 **Known code TODOs:**
-- `simulation/mod.rs:54` - Dirty rects stability with jitter
-- `world/control.rs:191` - Copy-on-write target_path
-- `world/persistence_systems.rs:408` - WASM persistence tracking
+- `pixel_world/simulation/mod.rs:54` - Dirty rects stability with jitter
+- `pixel_world/world/control.rs:191` - Copy-on-write target_path
+- `pixel_world/world/persistence_systems.rs:408` - WASM persistence tracking
