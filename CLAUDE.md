@@ -11,7 +11,7 @@
 - No trivial unit tests. Integration/E2E only — tests should catch real bugs.
 - Visual verification via runnable examples preferred for graphics.
 - Tests live in `tests/`, not inline `#[cfg(test)]` modules.
-- Run: `just test-pixel-world` or `cargo test -p bevy_pixel_world`
+- Run: `just test` or `cargo test -p game` (the sim was merged into the `game` crate; there is no `bevy_pixel_world` package).
 
 ## Code Style
 

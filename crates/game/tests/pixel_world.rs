@@ -11,5 +11,6 @@ mod pixel_world {
   mod persistence_e2e;
   mod spawn_pixel_body_e2e;
   mod submergence_e2e;
+  mod tile_border_gate;
   mod triangulate;
 }

@@ -20,6 +20,8 @@ Splitting is driven by a single per-body flag, the **shape-modified flag**, rais
 
 Each path clears the affected cells from the shape mask and raises the shape-modified flag on the body. The split system runs once per frame after all removal paths have applied their changes, examining only the bodies whose flag is set; bodies that lost no cells this frame are skipped entirely. The flag's lifecycle is owned by [06](06-body-feedback.md) for the readback paths and [08](08-detonation.md) for the blast path — this document consumes the flag, it does not set it.
 
+The first two rows are the two destruction-detection passes [06](06-body-feedback.md#3--readback--two-destruction-detection-passes-bracketing-the-blit) runs at the two ends of the blit, not one detection point applied twice for redundancy: brush erasure is reconciled *before* the blit so a between-tick edit is not overwritten when the body re-blits, and CA destruction is read back *after* the CA step. Both are required — neither pass alone raises the flag for both destruction sources, so a split can be triggered by a between-tick brush dig only because the pre-blit pass retired the dug-out cells before the blit re-derived the shape.
+
 ```mermaid
 flowchart TD
   L["Pixels lost from a body's shape mask<br/>(CA destruction · brush erasure · blast)"]

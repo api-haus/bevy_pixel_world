@@ -36,7 +36,7 @@ If either test fails the point is not on the body. The blit, clear, and readback
 
 ## The six-step cycle
 
-Each tick the body and the grid reconcile in six steps, straddling the single CA step. The steps split across the [simulation sub-phases](00-architecture.md#the-master-frame-loop): blit runs *before* the CA step, readback and clear run *after* it, and the solver runs in the post-simulation phase that follows.
+Each tick the body and the grid reconcile in six steps, straddling the single CA step. The steps split across the [simulation sub-phases](00-architecture.md#the-master-frame-loop): blit runs *before* the CA step, the post-CA readback and clear run *after* it, and the solver runs in the post-simulation phase that follows. Destruction detection actually runs twice — a pre-blit erasure pass precedes the blit, and the post-CA readback follows the CA step — for the reason given in [step 3](#3--readback--two-destruction-detection-passes-bracketing-the-blit); the six-step framing names the post-CA pass and treats the pre-blit pass as the head of the cycle.
 
 ```mermaid
 sequenceDiagram
@@ -45,6 +45,7 @@ sequenceDiagram
     participant Solver as Rigid-body solver
 
     Note over Grid,Solver: — before the CA step —
+    Grid-->>Body: 0. PRE-BLIT erasure detection: prior tick's written cells<br/>now missing → retire them from the shape mask BEFORE the blit
     Body->>Grid: 1. BLIT present cells at transformed positions,<br/>flag them as body cells, recording the transform and the written positions
     Grid->>Grid: 2. DISPLACE world fluid cells the body would overlap<br/>into freed sites (do not overwrite)
 
@@ -52,7 +53,7 @@ sequenceDiagram
     Grid->>Grid: CA runs, treats body cells as obstacles,<br/>may erode / burn / dissolve some of them
 
     Note over Grid,Solver: — after the CA step —
-    Grid-->>Body: 3. READBACK: written cells now missing/changed<br/>were destroyed → clear them from the shape mask
+    Grid-->>Body: 3. READBACK: written cells now void or unflagged<br/>were destroyed → clear them from the shape mask
     Body->>Body: mark shape modified (→ split, doc 07)<br/>and collider stale (→ regen, doc 05)
     Body->>Grid: 4. CLEAR body cells back out (lift) so only<br/>true world cells remain
 
@@ -137,24 +138,35 @@ loop:
     return
 ```
 
-### 3 · Readback
+### 3 · Readback — two destruction-detection passes bracketing the blit
 
-After the CA step the grid no longer matches what the blit wrote: the CA may have eroded, burned, or dissolved some body cells. Readback walks the written-positions list and asks, for each, whether the grid cell is still a present body cell. A written position now holding void, or holding a cell that has lost its body flag, was **destroyed by the world**; its body-local coordinate is collected. The collected coordinates are cleared from the shape mask — the present-cell bits are turned off — and the body is tagged two ways:
+Destruction detection runs **twice** in the tick, once before the blit and once after the CA step, because a body's pixels can be destroyed from two sources that surface at two different moments. Both passes are the same comparison — *is each written cell still this body's flagged cell?* — applied to the same written-positions record; they differ only in when they run, which destruction source each is positioned to catch, and which bodies each covers. The body cycle places them at the two ends of the blit accordingly: the **pre-blit pass** detects external edits applied between whole ticks, and the **post-CA pass** detects destruction the CA step (and any blast) performed this tick.
+
+This split is not an optimization. The two destruction sources arrive at different times relative to the blit, and a single detection point cannot see both: an implementation that detects body destruction *only* after the CA tick will silently drop external edits applied between ticks. The reason is the [blit](#1--blit). A between-tick edit — a brush digging through a body, a tool eroding a bomb — lands on the grid while no body system is running. The next tick's blit then re-derives the footprint from the body's current shape mask and re-writes its pixels, overwriting the edited grid cells and rebuilding the written-positions record from the present (un-eroded) shape. If destruction were inspected only after that blit and CA step, the edit would already have been erased from both the grid and the record, so the post-CA pass would see an intact body: the shape mask would never retire the dug-out cells, the body would never split along the cut, and a bomb's pixel count would never fall toward its detonation threshold ([08](08-detonation.md)). The pre-blit pass exists precisely to reconcile the between-tick edit into the shape mask *before* the blit consults it. The pre-blit pass is therefore mandatory, not an accelerator for the post-CA one.
+
+The two passes carry distinct names in the reference and own distinct destruction sources:
+
+| Pass | When | Destruction source it catches | Bodies covered |
+|------|------|-------------------------------|----------------|
+| **Pre-blit erasure detection** | Start of the body cycle, before the blit (`BeforeCATick`). | External / between-tick edits: a brush erasing pixels, an external tool. | Every body, including ones in the stabilization window. |
+| **Post-CA readback** | After the CA step (`AfterCATick`), after any blast carve. | CA-step destruction (erosion, burning, dissolving) and blast removal ([08](08-detonation.md)). | Every body *except* those in the stabilization window. |
+
+Both passes do the same two things when they find destruction: they clear the destroyed cells from the shape mask (turn the present-cell bits off), and they tag the body two ways:
 
 - **shape-modified**, the trigger the [splitting](07-splitting.md) pass reads to test whether the remaining cells still form one connected component or several; and
 - **collider-stale**, the trigger the [collider derivation](05-pixel-to-body.md) reads to re-trace and re-triangulate the outline.
 
 This document owns only the act of *setting* these two triggers; the passes they drive are owned by 07 and 05 respectively.
 
-A material that merely *changed* (wood burning to ash, a cell catching fire) but is still a present body cell is not destruction; a separate sync copies the CA's per-cell state changes — the burning flag, a material transformation — back into the body grid so the body keeps its altered appearance instead of overwriting it with its stored original next tick. A material change that turns a cell void-like also retires its mask bit.
+The one behavioural difference between the passes is the stabilization filter. A body inside its stabilization window (see [Lifecycle gating](#lifecycle-gating)) is excluded from post-CA readback, so the solver has a few frames to push apart bodies that spawned overlapping before any overlap is misread as the world destroying pixels; but it is *not* excluded from the pre-blit erasure pass, because a brush should erase any body regardless of its settling state. Pre-blit erasure deliberately covers all bodies; post-CA readback deliberately skips stabilizing ones.
 
-**World-driven erasure outside the CA.** Edits that are not the CA — a brush erasing pixels, an external tool — are caught by the same written-vs-present comparison, run *before* the next blit rather than after the CA step. Detecting erasure up front and retiring those mask bits immediately stops the upcoming blit from re-writing pixels that were just erased, which would otherwise resurrect them as ghosts. This early erasure check sets the same shape-modified and collider-stale triggers.
+A material that merely *changed* (wood burning to ash, a cell catching fire) but is still a present body cell is not destruction, and neither pass treats it as such: the destruction predicate fires only on void or an absent body flag. A separate sync copies the CA's per-cell state changes — the burning flag, a material transformation — back into the body grid so the body keeps its altered appearance instead of overwriting it with its stored original next tick. A material change that turns a cell void-like surfaces as destruction through the void test on the *following* tick, or the sync retires its mask bit directly when it copies the changed cell back.
 
-**Recipe — readback.** Inputs: the written-positions list from the most recent blit. Outputs: cleared shape-mask bits, plus the shape-modified and collider-stale triggers when any cell was destroyed. The core comparison — *is the written cell still this body's flagged cell?* — is shared by both the after-CA destruction walk and the before-CA erasure check below; they differ only in when they run and which bodies they cover.
+**Recipe — destruction detection.** Inputs: a written-positions list. Outputs: cleared shape-mask bits, plus the shape-modified and collider-stale triggers when any cell was destroyed. This single recipe is run by both passes; the pre-blit pass runs it against the *previous* tick's written positions before the next blit, the post-CA pass runs it against the current tick's written positions after the CA step.
 
 1. Begin with an empty destroyed-coordinates list. Walk the written-positions list; each entry is a world position paired with the body-local coordinate the blit wrote there.
 2. Read the current grid cell at the world position. Decide its fate:
-   - The cell is void, or it has lost the *belongs-to-a-pixel-body* flag, or it now holds a different material → it was **destroyed by the world**. Append its body-local coordinate to the destroyed list.
+   - The cell is void, or it has lost the *belongs-to-a-pixel-body* flag → it was **destroyed**. Append its body-local coordinate to the destroyed list.
    - The cell is still this body's flagged cell → it survived; leave it.
    - The world position falls in a chunk that is not currently resident → treat it as *not* destroyed (absence of data is not evidence of erosion). Skip it.
 3. For each destroyed body-local coordinate, clear its bit in the shape mask (turn the present-cell bit off).
@@ -162,10 +174,10 @@ A material that merely *changed* (wood burning to ash, a cell catching fire) but
 
 ```text
 destroyed ← []
-for (p, ℓ) in last_blit.written:
+for (p, ℓ) in written:
     cell ← grid_cell(p)
     if not resident(p): continue                       # chunk paged out — not destruction
-    if cell is void or not cell.has(BODY_FLAG) or cell.material ≠ body[ℓ].material:
+    if cell is void or not cell.has(BODY_FLAG):
         destroyed.append(ℓ)
 for ℓ in destroyed:
     mask[ℓ] ← false
@@ -173,9 +185,9 @@ if destroyed not empty:
     raise(shape_modified); raise(collider_stale)
 ```
 
-**Before-CA erasure variant.** The early external-erasure check (the *World-driven erasure* paragraph above) runs steps 1–4 unchanged against the previous frame's written positions, only earlier in the tick — before the next blit instead of after the CA step. It differs from the after-CA walk in one respect: it processes every body, including ones inside the stabilization window (see [Lifecycle gating](#lifecycle-gating)), because a brush should erase any body regardless of its settling state, whereas the after-CA destruction walk skips stabilizing bodies.
+The post-CA pass additionally merges its destroyed list with any already recorded for the body that tick before clearing the mask, so a body destroyed by both a blast and CA erosion in one tick retires both sets of bits. The pre-blit pass, running alone at the start of the cycle, has no prior list to merge and clears the mask immediately.
 
-A still-flagged cell whose material merely *changed* survived as a body cell and is therefore absent from the destroyed list above; the sync that carries such changes back into the body grid is the sibling pass described in the paragraph below.
+**Placement in the schedule.** The two passes sit in the two simulation sub-phases that bracket the CA step. In the reference (`bodies_plugin.rs:83-88`, `bodies_plugin.rs:91-105`) the `BeforeCATick` sub-phase chains the pre-blit erasure detection (`detect_external_erasure`, `readback.rs:42-85`) ahead of the blit (`update_pixel_bodies`), and the `AfterCATick` sub-phase chains the post-CA readback (`readback_pixel_bodies`, `readback.rs:95-144`) after the blast carve and ahead of the split. The shared predicate is `detect_destroyed_from_written` (`blit.rs:322-341`): a written cell is destroyed when its grid cell is void or has lost the body flag, and a written cell whose chunk is not resident is treated as surviving. The stabilization difference is the query filter — the post-CA pass excludes stabilizing bodies (`Without<Stabilizing>`, `readback.rs:98`), the pre-blit pass applies no such filter (`readback.rs:45`).
 
 ### 4 · Clear
 
@@ -245,3 +257,5 @@ The intent is a clean handoff: a freshly loaded or split body stays inert (await
 - **Displacement is narrower than the talk implies.** The talk's vivid framing is pixels *thrown into the air* via the particle system; the reference has no particle system in this path at all — it is a same-tick relocation of *fluids only* into sites the body just vacated. Powders and solids are not displaced; they block the body through the solver instead. The “splash” visual the talk shows emerges from fluids being shoved into vacated cells and then re-simulated, not from ballistic ejection. Worth being explicit about in the spec so a re-implementer does not build a particle subsystem this step does not need.
 - **The written-positions list is load-bearing in a way that is easy to miss.** Three correctness properties all rest on the body clearing/reading *the exact positions it wrote* rather than recomputing a footprint: same-material bodies not clearing each other's pixels, displacement targets being correctly scoped per body, and readback attributing destruction to the right cell after the solver has moved the body. A re-implementer who “optimises” by recomputing the footprint from the current transform on the clear/readback side will reintroduce all three bugs (cross-body clearing, fluid trails, mis-attributed erosion). I treated the written-positions record as part of the data model for this reason.
 - The brief's step ordering (blit → CA → readback → clear → solve → recover) matches the schedule's sub-phases, but in the actual after-CA chain `sync_simulation_to_bodies` (material/flag sync) runs *before* `readback_pixel_bodies`, and detonation processing sits between them. I folded the sync into step 3's prose as a sibling of destruction-readback rather than inventing a seventh step, since it is the same written-vs-present comparison reading a different field; detonation is doc 08's and I did not cover it.
+- **Destruction detection is two passes, not one, and the pre-blit pass is load-bearing.** I revised step 3 to present the pre-blit `detect_external_erasure` (`readback.rs:42-85`, in `BeforeCATick`) and the post-CA `readback_pixel_bodies` (`readback.rs:95-144`, in `AfterCATick`) as a co-equal two-pass structure, because an earlier draft presented the pre-blit pass as a subordinate "variant" of the after-CA readback. The two passes are mandatory for different reasons: post-CA readback catches CA-step and blast destruction, while pre-blit erasure catches edits applied to the grid between whole ticks (brush dig, external tool). Without the pre-blit pass, the next blit re-derives the footprint from the still-intact shape mask and overwrites the edited cells before any after-CA inspection runs, so the edit is silently dropped — the body never splits on a dig and a bomb's count never falls toward threshold. The doc-comment on `detect_external_erasure` states this ghost-pixel reason directly (`readback.rs:25-41`).
+- **Corrected the destruction predicate.** An earlier draft of step 3's recipe listed three disjuncts (void, no body flag, *or different material*). The actual predicate `detect_destroyed_from_written` (`blit.rs:330`) is only the first two — void or absent body flag; a material change on a still-flagged cell is not destruction and is handled by `sync_simulation_to_bodies` instead. I removed the spurious third disjunct from the recipe.

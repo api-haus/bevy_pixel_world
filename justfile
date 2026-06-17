@@ -1,7 +1,7 @@
 run: game
 
 test:
-    cargo test -p bevy_pixel_world
+    cargo test -p game
 
 dev:
     cd crates/game && cargo run --features dev,editor

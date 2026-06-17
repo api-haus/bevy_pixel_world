@@ -116,6 +116,7 @@ pub fn simulate_tick(
       |pos, chunks| physics::compute_swap(pos, chunks, materials, ctx),
       &dirty,
       debug_gizmos,
+      ctx.seed,
       ctx.tick,
       (jitter_x, jitter_y),
     );

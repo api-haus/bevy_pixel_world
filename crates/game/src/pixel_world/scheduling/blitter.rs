@@ -59,7 +59,7 @@ use crate::pixel_world::debug_shim::{self, DebugGizmos};
 use crate::pixel_world::pixel::Pixel;
 use crate::pixel_world::primitives::Chunk;
 use crate::pixel_world::simulation::burning::{self, BurningContext};
-use crate::pixel_world::simulation::hash::hash21uu64;
+use crate::pixel_world::simulation::hash::{hash21uu64, phase_order};
 
 /// Context for tile-based blit operations.
 ///
@@ -177,12 +177,14 @@ pub fn parallel_blit<F>(
 /// The `jitter` parameter offsets the tile grid each tick so that tile
 /// boundaries appear at different world positions, preventing artifacts
 /// from accumulating at fixed seams.
+#[allow(clippy::too_many_arguments)]
 pub fn parallel_simulate<F>(
   chunks: &Canvas<'_>,
   tiles_by_phase: [Vec<TilePos>; 4],
   compute_swap: F,
   dirty_chunks: &Mutex<HashSet<ChunkPos>>,
   debug_gizmos: DebugGizmos<'_>,
+  seed: u64,
   tick: u64,
   jitter: (i64, i64),
 ) where
@@ -198,22 +200,20 @@ pub fn parallel_simulate<F>(
     jitter,
   };
 
-  #[cfg(feature = "tracy")]
-  let mut _phase_idx = 0usize;
-
-  for phase_tiles in &tiles_by_phase {
+  // Run the four phases in a per-(seed, tick) randomised order so no single tile parity always
+  // leads. The phases are disjoint regardless of order, so this is order-independent for movement
+  // correctness; it only removes the fixed processing-order bias the tile-border empty-line artifact
+  // is locked to. The permutation is a pure function of (seed, tick) — never of the rayon thread
+  // partition — so the parallel result is unchanged (see hash::phase_order).
+  for &phase in &phase_order(seed, tick) {
+    let phase_tiles = &tiles_by_phase[phase];
     #[cfg(feature = "tracy")]
-    let _phase_span = tracing::info_span!("phase", phase = _phase_idx).entered();
+    let _phase_span = tracing::info_span!("phase", phase = phase).entered();
 
     phase_tiles.par_iter().for_each(|&tile| {
       simulate_tile(chunks, tile, &compute_swap, &ctx);
     });
     // Implicit barrier between phases due to sequential for loop
-
-    #[cfg(feature = "tracy")]
-    {
-      _phase_idx += 1;
-    }
   }
 }
 
@@ -233,8 +233,12 @@ pub fn parallel_burning(
   #[cfg(feature = "tracy")]
   let _span = tracing::info_span!("parallel_burning").entered();
 
-  for phase_tiles in &tiles_by_phase {
-    phase_tiles.par_iter().for_each(|&tile| {
+  // Same per-(seed, tick) phase permutation as the physics pass (hash::phase_order): the burning
+  // checkerboard carries the same fixed-order seam bias, and the permutation is correctness-neutral
+  // (the four phases are disjoint) and parallel-safe (pure in (seed, tick), not the thread layout).
+  let order = phase_order(burning_ctx.ctx.seed, burning_ctx.ctx.tick);
+  for &phase in &order {
+    tiles_by_phase[phase].par_iter().for_each(|&tile| {
       burn_tile(chunks, tile, burning_ctx, dirty_chunks, jitter);
     });
   }

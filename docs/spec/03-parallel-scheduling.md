@@ -179,7 +179,7 @@ The ordered flow for the physics pass:
 1. **Compute the tick's jitter** $(j_x, j_y)$ from the tick number, once for the whole tick.
 2. **Gather the active tiles.** Intersect the dirty tiles ([01](01-world-grid.md)) with the resident window and bucket each into its phase by $\operatorname{phase}(t_x, t_y)$. The result is four lists of tile coordinates, one per phase.
 3. **Build the unified view** over the resident chunks so tiles can reach across chunk seams.
-4. **For each phase A → B → C → D, in order:**
+4. **For each of the four phases, in the tick's permuted order** ([Phase order is permuted per tick](#phase-order-is-permuted-per-tick-the-tile-border-empty-line-artifact)):
    1. Dispatch that phase's tile list to the thread pool; each tile is one parallel work item.
    2. Each work item ticks its base tile's dirty-rect cooldown ([01](01-world-grid.md)), unions the overlapped base tiles' dirty bounds into its iteration rectangle, walks those cells applying the swap rule ([02](02-cellular-automata.md)), and records waking cells against base-tile coordinates. This inner loop is spelled out step by step in [Recipe: simulating one tile](#recipe-simulating-one-tile).
    3. **Wait at the barrier** until every work item in the phase has finished before starting the next phase.
@@ -216,6 +216,18 @@ flowchart TD
 ```
 
 Each barrier is the point at which the single-buffer guarantee is renewed: phase B may freely touch cells next to phase A's tiles only because phase A has fully finished and no thread is mid-write there. The four rounds, each internally parallel and externally serialized by a barrier, are the complete answer to the single-buffer constraint stated at the top.
+
+The four rounds run in a **per-tick permuted order**, not a fixed A→B→C→D, for the reason given in the next section; the barrier and the disjointness argument hold under any order, since the four phases touch disjoint cells regardless of which runs first.
+
+## Phase order is permuted per tick (the tile-border empty-line artifact)
+
+A field of continuously falling sand under a fixed phase order grows a thin near-empty horizontal line locked to a tile border, on every other internal seam — the parity-selected ones. The artifact is the row at the top of the lower tile across a seam: with Y up, the row `y` where `y % S == S - 1` (and the row just below the boundary). The tile-border gate (`crates/game/tests/pixel_world/tile_border_gate.rs`) measures it as the count of anomalously-empty horizontal lines per frame, normalised to the chunk's internal seam count.
+
+The cause is the interaction of the fixed phase order with the bottom-to-top within-tile scan. A grain in a seam row crosses the seam in one pass, but whether that row ends the tick full or empty depends on which of the two tiles adjacent to the seam was processed first; the two tiles straddling a seam are different phases, so a fixed order gives one side a constant processing-order advantage every tick, leaving the disadvantaged seam row depleted every tick. Because the order is fixed, the depletion locks onto the same parity-selected seams rather than averaging out.
+
+The mitigation is to dispatch the four phases in a deterministic per-`(seed, tick)` permutation (`hash::phase_order`, a Fisher-Yates over `[0, 1, 2, 3]` drawn from a decorrelated hash channel; applied in both `parallel_simulate` and `parallel_burning`). No single tile parity then leads every tick, so the processing-order bias no longer falls on the same seam and the line de-correlates from the tile borders. On the gate this roughly halves the score (a 256-wide region drops from ~40% to ~16%). The permutation is a pure function of `(seed, tick)` — never of the rayon thread partition — so the simulation stays reproducible and the parallel result is unchanged: every thread within a phase still operates on disjoint tiles, so the order is free for movement correctness and constrained only to be deterministic.
+
+The permutation is a mitigation, not a cure: it spreads the residual emptiness off the seams rather than filling it, so the gate stays non-zero. The full cure is a global-swap architecture — each grain proposes one move and a single conflict-resolution pass commits the moves — which removes the per-tile processing-order dependence entirely; that is a larger change and is not in this cut.
 
 ## Recipe: simulating one tile
 

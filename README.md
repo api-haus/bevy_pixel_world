@@ -48,7 +48,7 @@ just run                    # or: cargo run -p game --release
 just dev                    # or: cargo run -p game --features dev
 
 # Run tests
-just test                   # or: cargo test -p bevy_pixel_world
+just test                   # or: cargo test -p game
 
 # WASM development server
 just serve                  # or: cd crates/game && trunk serve
